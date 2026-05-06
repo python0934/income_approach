@@ -41,6 +41,10 @@ Windows 环境必须设置 `PYTHONUTF8=1`，否则中文输出会乱码。main.p
 - report.py 中的说明性文字、税率表格、公式格式均需与案例模板保持一致，修改时务必对照模板。
 - `PropertyInput.location` 字段（市区/县城/农村）影响城建税附加率和报告中的税率说明。
 
+## Working Rules
+
+- 每次修改代码后必须验证功能正常运行，若失败则持续修复直到代码能成功运行并达成用户目标。
+
 ## Known Issue
 
 - `main.py` 的 `process_one()` 调用了 `ask_location()` 但未将 `location` 传入 `PropertyInput` 构造函数，需要补充 `location=location`。

@@ -21,6 +21,7 @@ from calculator import PropertyInput, calculate
 from report import generate, save_report
 from map_module import analyze_location
 from validator import apply_validation
+from params import get_template, flush_warnings
 
 
 def _input_float(prompt: str, default: float = None) -> float:
@@ -73,11 +74,22 @@ def infer_auto_params(info: dict) -> dict:
 
     info["location"] = "县城" if "县" in district else "市区"
     info["taxpayer_type"] = "一般" if owner_type == "企业" else "小规模"
-    info["effective_lease_rate"] = 1.0 if is_residential else 0.95
     info["deposit_months"] = 2 if is_residential else 3
 
     print(f"\n【自动推断】区位：{info['location']}  纳税人：{info['taxpayer_type']}  "
-          f"有效出租率：{info['effective_lease_rate']*100:.0f}%  押金：{info['deposit_months']}个月")
+          f"押金：{info['deposit_months']}个月")
+
+    print("\n【有效出租率】请根据同类物业实际出租情况输入：")
+    while True:
+        hint = "住宅建议100%，商业/办公建议90%~95%"
+        val = input(f"  有效出租率(%)（{hint}）：").strip()
+        try:
+            v = float(val)
+            info["effective_lease_rate"] = v / 100 if v > 1 else v
+            break
+        except ValueError:
+            print("  请输入数字。")
+    print(f"  采用有效出租率：{info['effective_lease_rate']*100:.0f}%")
     return info
 
 
@@ -96,7 +108,11 @@ def collect_smart_inputs(info: dict, deposit_rate: float, structure: str, lifesp
     components = query_discount_rate_components(city, usage)
     info.update(components)
 
-    stable_years, growth_rate = query_rental_trend(city, usage)
+    Y_preview = (deposit_rate + info.get("investment_risk", 0)
+                 + info.get("management_burden", 0)
+                 + info.get("liquidity_discount", 0)
+                 + info.get("investment_preference", 0))
+    stable_years, growth_rate = query_rental_trend(city, usage, discount_rate=Y_preview)
     info["stable_years"] = stable_years
     info["growth_rate"] = growth_rate
 
@@ -152,7 +168,20 @@ def process_one(image_paths: list[str], idx: int) -> None:
     # 7. AI 智能采集剩余参数
     info = collect_smart_inputs(info, deposit_rate, structure, lifespan)
 
-    # 8. 构建输入对象（确保 growth_rate < Y）
+    # 8. 获取费率模板（允许用户覆盖）
+    template = get_template(info["usage"])
+    mgmt_rate = template.get("management_fee_rate")
+    maint_rate = template.get("maintenance_fee_rate")
+    insur_rate = template.get("insurance_fee_rate")
+    print(f"\n【费率模板】{info['usage']}物业")
+    print(f"  管理费率：{mgmt_rate*100:.1f}%  维修费率：{maint_rate*100:.1f}%  保险费率：{insur_rate*100:.2f}%")
+    override = input("  是否使用以上默认费率？[回车使用 / 输入n手动输入]：").strip().lower()
+    if override == "n":
+        mgmt_rate = _input_float("  管理费率(%)", mgmt_rate * 100) / 100
+        maint_rate = _input_float("  维修费率(%)", maint_rate * 100) / 100
+        insur_rate = _input_float("  保险费率(%)", insur_rate * 100) / 100
+
+    # 9. 构建输入对象（确保 growth_rate < Y）
     Y_computed = (info["risk_free_rate"] + info["investment_risk"]
                   + info["management_burden"] + info["liquidity_discount"]
                   + info["investment_preference"])
@@ -192,14 +221,33 @@ def process_one(image_paths: list[str], idx: int) -> None:
         comparable_rents=comparables,
         valuation_date=info.get("valuation_date") or date.today(),
         location=info["location"],
+        management_fee_rate=mgmt_rate,
+        maintenance_fee_rate=maint_rate,
+        insurance_fee_rate=insur_rate,
+        warnings=flush_warnings(),
     )
 
-    # 9. 计算
-    print("\n【Step 9】规则校验...")
+    # 10. 计算
+    print("\n【Step 10】规则校验...")
     apply_validation(p)
     result = calculate(p)
 
-    # 10. 生成报告
+    # 结果合理性校验
+    from result_validator import validate_result, validate_y_g_sensitivity
+    rv = validate_result(result.unit_price, monthly_rent, info["city"], info["usage"])
+    yg = validate_y_g_sensitivity(result.discount_rate, info["growth_rate"])
+    for w in rv["warnings"] + yg["warnings"]:
+        print(f"  {w}")
+    if rv["warnings"] or yg["warnings"]:
+        print(f"  反推隐含租金：{rv['implied_rent']}元/㎡，实际输入：{monthly_rent}元/㎡，偏差：{rv['deviation_pct']}%")
+
+    # 11. 输出警告
+    if p.warnings:
+        print("\n【参数警告】以下参数使用了默认值，结果可能存在偏差：")
+        for w in p.warnings:
+            print(f"  - {w['message']}")
+
+    # 12. 生成报告
     report_text = generate(p, result, location_description=location_desc)
     safe_addr = info["address"].replace("/", "_").replace("\\", "_")[:30]
     filename = f"收益法测算_{safe_addr}_{date.today().strftime('%Y%m%d')}.md"

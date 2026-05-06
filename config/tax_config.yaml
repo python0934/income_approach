@@ -1,0 +1,57 @@
+# 税率配置文件
+# 每个税率标注法规文号和生效日期
+
+property_tax:
+  个人_住宅:
+    rate: 0.04
+    regulation: "财税[2008]24号"
+    effective_date: "2008-03-01"
+    description: "个人出租住宅房产税优惠税率"
+  其他:
+    rate: 0.12
+    regulation: "国发[1986]90号《房产税暂行条例》"
+    effective_date: "1986-10-01"
+    description: "出租非住宅或企业产权适用标准税率"
+
+vat:
+  个人_住宅:
+    rate: 0.05
+    method: "简易计税"
+    regulation: "财税[2016]36号"
+    effective_date: "2016-05-01"
+  一般纳税人:
+    rate: 0.09
+    method: "一般计税"
+    regulation: "财税[2016]36号"
+    effective_date: "2016-05-01"
+  小规模纳税人:
+    rate: 0.05
+    method: "简易计税"
+    regulation: "财税[2016]36号"
+    effective_date: "2016-05-01"
+
+surcharge:
+  城建税:
+    市区: 0.07
+    县城: 0.05
+    农村: 0.01
+    regulation: "《城市维护建设税法》"
+    effective_date: "2021-09-01"
+  教育费附加:
+    rate: 0.03
+    regulation: "《征收教育费附加的暂行规定》"
+  地方教育附加:
+    rate: 0.02
+    regulation: "财综[2010]98号"
+
+stamp_duty:
+  rate: 0.001
+  regulation: "《印花税法》"
+  effective_date: "2022-07-01"
+  description: "租赁合同印花税"
+
+# 来源：财税[2016]43号 — 房产出租的，计征房产税的租金收入不含增值税
+adjustment:
+  regulation: "财税[2016]43号"
+  effective_date: "2016-05-01"
+  description: "房产税计税租金不含增值税，需换算为含税租金口径"

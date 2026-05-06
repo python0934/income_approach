@@ -1,0 +1,193 @@
+# 参考参数组合数据库
+# 基于历史估价报告统计的典型参数组合，供用户参考
+
+_meta:
+  description: "典型估价参数组合，基于历史报告统计"
+  source: "估价报告数据库统计分析"
+  last_updated: "2026-01-01"
+  warning: "本数据仅供参考，实际估价应根据具体项目调研确定"
+
+# 按城市等级 × 物业用途分类
+一线:
+  住宅:
+    vacancy_rate: 0.03
+    effective_lease_rate: 1.0
+    discount_rate_components:
+      risk_free_rate: 0.015
+      investment_risk: 0.01
+      management_burden: 0.01
+      liquidity_discount: 0.005
+      investment_preference: -0.005
+    discount_rate_total: 0.035  # 3.5%
+    rental_trend:
+      stable_years: 3
+      growth_rate: 0.02
+    typical_y_minus_g: 0.015  # 1.5%
+
+  商业:
+    vacancy_rate: 0.05
+    effective_lease_rate: 0.95
+    discount_rate_components:
+      risk_free_rate: 0.015
+      investment_risk: 0.015
+      management_burden: 0.015
+      liquidity_discount: 0.01
+      investment_preference: 0.0
+    discount_rate_total: 0.055  # 5.5%
+    rental_trend:
+      stable_years: 3
+      growth_rate: 0.025
+    typical_y_minus_g: 0.03  # 3%
+
+  办公:
+    vacancy_rate: 0.05
+    effective_lease_rate: 0.95
+    discount_rate_components:
+      risk_free_rate: 0.015
+      investment_risk: 0.015
+      management_burden: 0.015
+      liquidity_discount: 0.01
+      investment_preference: 0.0
+    discount_rate_total: 0.055  # 5.5%
+    rental_trend:
+      stable_years: 3
+      growth_rate: 0.02
+    typical_y_minus_g: 0.035  # 3.5%
+
+新一线:
+  住宅:
+    vacancy_rate: 0.03
+    effective_lease_rate: 1.0
+    discount_rate_components:
+      risk_free_rate: 0.015
+      investment_risk: 0.012
+      management_burden: 0.012
+      liquidity_discount: 0.008
+      investment_preference: -0.002
+    discount_rate_total: 0.045  # 4.5%
+    rental_trend:
+      stable_years: 3
+      growth_rate: 0.025
+    typical_y_minus_g: 0.02  # 2%
+
+  商业:
+    vacancy_rate: 0.05
+    effective_lease_rate: 0.95
+    discount_rate_components:
+      risk_free_rate: 0.015
+      investment_risk: 0.018
+      management_burden: 0.015
+      liquidity_discount: 0.012
+      investment_preference: 0.0
+    discount_rate_total: 0.06  # 6%
+    rental_trend:
+      stable_years: 3
+      growth_rate: 0.025
+    typical_y_minus_g: 0.035  # 3.5%
+
+  办公:
+    vacancy_rate: 0.05
+    effective_lease_rate: 0.95
+    discount_rate_components:
+      risk_free_rate: 0.015
+      investment_risk: 0.018
+      management_burden: 0.015
+      liquidity_discount: 0.012
+      investment_preference: 0.0
+    discount_rate_total: 0.06  # 6%
+    rental_trend:
+      stable_years: 3
+      growth_rate: 0.02
+    typical_y_minus_g: 0.04  # 4%
+
+二线:
+  住宅:
+    vacancy_rate: 0.03
+    effective_lease_rate: 1.0
+    discount_rate_components:
+      risk_free_rate: 0.015
+      investment_risk: 0.015
+      management_burden: 0.015
+      liquidity_discount: 0.01
+      investment_preference: 0.0
+    discount_rate_total: 0.055  # 5.5%
+    rental_trend:
+      stable_years: 3
+      growth_rate: 0.025
+    typical_y_minus_g: 0.03  # 3%
+
+  商业:
+    vacancy_rate: 0.05
+    effective_lease_rate: 0.95
+    discount_rate_components:
+      risk_free_rate: 0.015
+      investment_risk: 0.02
+      management_burden: 0.015
+      liquidity_discount: 0.015
+      investment_preference: 0.0
+    discount_rate_total: 0.065  # 6.5%
+    rental_trend:
+      stable_years: 3
+      growth_rate: 0.025
+    typical_y_minus_g: 0.04  # 4%
+
+  办公:
+    vacancy_rate: 0.05
+    effective_lease_rate: 0.95
+    discount_rate_components:
+      risk_free_rate: 0.015
+      investment_risk: 0.02
+      management_burden: 0.015
+      liquidity_discount: 0.015
+      investment_preference: 0.0
+    discount_rate_total: 0.065  # 6.5%
+    rental_trend:
+      stable_years: 3
+      growth_rate: 0.02
+    typical_y_minus_g: 0.045  # 4.5%
+
+三线及以下:
+  住宅:
+    vacancy_rate: 0.03
+    effective_lease_rate: 1.0
+    discount_rate_components:
+      risk_free_rate: 0.015
+      investment_risk: 0.015
+      management_burden: 0.015
+      liquidity_discount: 0.01
+      investment_preference: 0.0
+    discount_rate_total: 0.055  # 5.5%
+    rental_trend:
+      stable_years: 3
+      growth_rate: 0.03
+    typical_y_minus_g: 0.025  # 2.5%
+
+  商业:
+    vacancy_rate: 0.05
+    effective_lease_rate: 0.95
+    discount_rate_components:
+      risk_free_rate: 0.015
+      investment_risk: 0.02
+      management_burden: 0.015
+      liquidity_discount: 0.015
+      investment_preference: 0.0
+    discount_rate_total: 0.065  # 6.5%
+    rental_trend:
+      stable_years: 3
+      growth_rate: 0.03
+    typical_y_minus_g: 0.035  # 3.5%
+
+  办公:
+    vacancy_rate: 0.05
+    effective_lease_rate: 0.95
+    discount_rate_components:
+      risk_free_rate: 0.015
+      investment_risk: 0.02
+      management_burden: 0.015
+      liquidity_discount: 0.015
+      investment_preference: 0.0
+    discount_rate_total: 0.065  # 6.5%
+    rental_trend:
+      stable_years: 3
+      growth_rate: 0.025
+    typical_y_minus_g: 0.04  # 4%

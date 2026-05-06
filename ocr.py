@@ -18,7 +18,7 @@ EXTRACT_PROMPT = """请从这张房产证图片中提取以下字段，以JSON�
   "city": "所在城市",
   "district": "所在区县",
   "usage": "房屋用途，如住宅/商业/办公等",
-  "building_area": "建筑面积（数字，单位㎡）",
+  "building_area": "建筑面积（数字，单位㎡，注意：必须取"建筑面积"字段，不是"套内建筑面积"）",
   "structure": "建筑结构，如钢混结构/砖混结构等",
   "land_expire_date": "土地使用权终止日期，格式YYYY-MM-DD",
   "build_year": "建成年份（四位数字，如2008）"
@@ -82,24 +82,40 @@ def _normalize_date(val: str) -> str:
 
 
 def _get_image_date(path: str):
-    """从图片 EXIF 读取拍摄日期，失败返回 None。"""
+    """从图片 EXIF 或文件创建日期获取价值时点，失败返回 None。
+
+    优先级：EXIF DateTimeOriginal > EXIF DateTime > 文件 ctime
+    """
+    from datetime import datetime
+    from PIL.ExifTags import Base
+
+    # 优先读取 EXIF
     try:
         img = Image.open(path)
-        exif = img._getexif()
+        exif = img.getexif()
         if exif:
-            # 36867: DateTimeOriginal, 36868: DateTimeDigitized, 306: DateTime
-            for tag in (36867, 36868, 306):
-                val = exif.get(tag)
-                if val:
-                    from datetime import datetime
-                    return datetime.strptime(val[:10], "%Y:%m:%d").date()
+            # DateTimeOriginal (36867) 是拍摄时间
+            for tag_id in [36867, 306]:  # DateTimeOriginal, DateTime
+                if tag_id in exif:
+                    dt_str = exif[tag_id]
+                    if isinstance(dt_str, str):
+                        # EXIF 日期格式：'2026:04:30 14:23:45'
+                        dt = datetime.strptime(dt_str, "%Y:%m:%d %H:%M:%S")
+                        return dt.date()
+    except Exception:
+        pass
+
+    # Fallback 到文件创建时间
+    try:
+        ctime = os.path.getctime(path)
+        return datetime.fromtimestamp(ctime).date()
     except Exception:
         pass
     return None
 
 
 def extract_from_images(image_paths: list) -> dict:
-    """识别多张图片并合并，非空值优先，后页覆盖前页的 None。"""
+    """识别多张图片并合并，先到的非空值优先（正页数据权威性高于附页）。"""
     merged = {}
     if image_paths:
         img_date = _get_image_date(image_paths[0])
@@ -111,6 +127,9 @@ def extract_from_images(image_paths: list) -> dict:
             info = extract_from_image(path)
             print(f"    识别结果: {info}")
             for k, v in info.items():
+                existing = merged.get(k)
+                if existing is not None and str(existing) != "None":
+                    continue
                 if v is not None and str(v) != "None":
                     merged[k] = v
                 elif k not in merged:
@@ -136,6 +155,75 @@ CONFIRM_FIELDS = {
     "structure": "建筑结构",
 }
 
+_STRUCTURE_ALIASES = {
+    "钢混": "钢混结构",
+    "钢筋混凝土": "钢混结构",
+    "钢筋混凝土结构": "钢混结构",
+    "钢": "钢结构",
+    "混合": "混合结构",
+    "砖混": "砖混结构",
+    "砖木": "砖木结构",
+    "简易": "简易结构",
+}
+
+_USAGE_MAPPING = {
+    # 土地用途 → 房屋用途
+    "居住用地/商业": "商业",
+    "商业/居住用地": "商业",
+    "商住": "商业",
+    "商住混合": "商业",
+    "商业服务业设施用地": "商业",
+    "商服": "商业",
+    "商业金融": "商业",
+    "批发零售": "商业",
+    "住宅用地": "住宅",
+    "居住用地": "住宅",
+    "城镇住宅用地": "住宅",
+    "办公用地": "办公",
+    "商务办公": "办公",
+    "工业用地": "工业",
+}
+
+
+def _normalize_structure(raw: str) -> str:
+    """将 OCR 识别的结构简写规范化为 STRUCTURE_LIFESPAN 的标准 key。"""
+    from config import STRUCTURE_LIFESPAN
+    s = raw.strip()
+    if s in STRUCTURE_LIFESPAN:
+        return s
+    if s in _STRUCTURE_ALIASES:
+        return _STRUCTURE_ALIASES[s]
+    if not s.endswith("结构"):
+        candidate = s + "结构"
+        if candidate in STRUCTURE_LIFESPAN:
+            return candidate
+    return s
+
+
+def _normalize_usage(raw: str) -> str:
+    """将土地用途转换为标准房屋用途（住宅/商业/办公/工业）。"""
+    s = raw.strip()
+
+    # 直接匹配标准用途
+    if s in ["住宅", "商业", "办公", "工业"]:
+        return s
+
+    # 查映射表
+    if s in _USAGE_MAPPING:
+        return _USAGE_MAPPING[s]
+
+    # 模糊匹配
+    if "住宅" in s or "居住" in s:
+        return "住宅"
+    if "商业" in s or "商服" in s or "商铺" in s or "底商" in s:
+        return "商业"
+    if "办公" in s or "写字楼" in s:
+        return "办公"
+    if "工业" in s or "厂房" in s:
+        return "工业"
+
+    return s
+
 
 def fill_required_fields(info: dict) -> dict:
     """关键字段需用户确认，必填字段缺失时询问。"""
@@ -151,11 +239,29 @@ def fill_required_fields(info: dict) -> dict:
                 if val:
                     info[key] = val
                     break
+
+    # 规范化结构和用途
+    if info.get("structure"):
+        info["structure"] = _normalize_structure(info["structure"])
+    if info.get("usage"):
+        original_usage = info["usage"]
+        normalized_usage = _normalize_usage(info["usage"])
+        if original_usage != normalized_usage:
+            print(f"  → 用途已规范化: {original_usage} → {normalized_usage}")
+        info["usage"] = normalized_usage
+
     for key, label in REQUIRED_FIELDS.items():
         if key in CONFIRM_FIELDS:
             continue
-        while not info.get(key) or str(info.get(key)) == "None":
-            val = input(f"  {label}（必填）：").strip()
+        current = info.get(key)
+        if current and str(current) != "None":
+            val = input(f"  {label} [OCR识别: {current}]（回车确认，或输入正确值）：").strip()
             if val:
                 info[key] = val
+        else:
+            while True:
+                val = input(f"  {label}（必填）：").strip()
+                if val:
+                    info[key] = val
+                    break
     return info

@@ -313,6 +313,21 @@ def generate(p: PropertyInput, r: CalcResult, location_description: str = "") ->
     lines += _section_discount_rate(p, r)
     lines += _section_value(p, r)
 
+    if p.warnings:
+        lines += [
+            f"## 参数说明",
+            f"",
+            f"本次估价中，以下参数使用了默认值或缺乏充分市场数据支持，可能对估价结果产生一定影响：",
+            f"",
+        ]
+        for w in p.warnings:
+            lines.append(f"- **{w['param']}**：{w['message']}")
+        lines += [
+            f"",
+            f"建议委托方在条件允许时补充相关市场调研数据，以提高估价结果的准确性。",
+            f"",
+        ]
+
     return "\n".join(lines)
 
 
@@ -321,4 +336,138 @@ def save_report(content: str, filename: str) -> str:
     path = os.path.join(REPORT_OUTPUT_DIR, filename)
     with open(path, "w", encoding="utf-8") as f:
         f.write(content)
+    return path
+
+
+def save_report_docx(content: str, filename: str) -> str:
+    """基于模板样式将 Markdown 报告内容保存为 Word (.docx) 文件。"""
+    from docx import Document
+    from docx.shared import Pt, Cm, RGBColor
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+    from config import REPORT_TEMPLATE_DOCX
+    import re
+
+    # 基于模板新建文档（继承模板样式）
+    doc = Document(REPORT_TEMPLATE_DOCX)
+    # 清空模板内容，保留样式
+    for element in list(doc.element.body):
+        tag = element.tag.split('}')[-1] if '}' in element.tag else element.tag
+        if tag in ('p', 'tbl', 'sectPr'):
+            if tag != 'sectPr':
+                doc.element.body.remove(element)
+
+    def _set_para_fmt(para, first_line_indent_cm=0.74, line_spacing_pt=25):
+        pf = para.paragraph_format
+        from docx.shared import Cm, Pt
+        from docx.enum.text import WD_LINE_SPACING
+        pf.first_line_indent = Cm(first_line_indent_cm)
+        pf.line_spacing_rule = WD_LINE_SPACING.EXACTLY
+        pf.line_spacing = Pt(line_spacing_pt)
+        pf.space_before = Pt(0)
+        pf.space_after = Pt(0)
+
+    def _set_run_font(run, name="宋体", size_pt=10.5, bold=None):
+        run.font.name = name
+        run.font.size = Pt(size_pt)
+        run.font.bold = bold
+        # 设置东亚字体
+        rPr = run._r.get_or_add_rPr()
+        rFonts = rPr.find(qn('w:rFonts'))
+        if rFonts is None:
+            rFonts = OxmlElement('w:rFonts')
+            rPr.insert(0, rFonts)
+        rFonts.set(qn('w:eastAsia'), name)
+
+    def _add_normal_para(text: str, bold_parts: bool = False):
+        """添加 Normal 样式段落，支持 **bold** 内联标记。"""
+        para = doc.add_paragraph(style='Normal')
+        _set_para_fmt(para)
+        parts = re.split(r'\*\*(.+?)\*\*', text)
+        for idx, part in enumerate(parts):
+            if not part:
+                continue
+            run = para.add_run(part)
+            is_bold = (idx % 2 == 1)
+            _set_run_font(run, bold=is_bold if is_bold else None)
+        return para
+
+    def _parse_table_rows(lines: list, start: int):
+        rows, i = [], start
+        while i < len(lines):
+            line = lines[i].strip()
+            if not line.startswith("|"):
+                break
+            if re.match(r'^\|[-| :]+\|$', line):
+                i += 1
+                continue
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            rows.append(cells)
+            i += 1
+        return rows, i
+
+    def _add_table(rows_data: list):
+        if not rows_data:
+            return
+        table = doc.add_table(rows=len(rows_data), cols=len(rows_data[0]))
+        table.style = 'Table Grid'
+        for r_idx, row in enumerate(rows_data):
+            for c_idx, cell_text in enumerate(row):
+                cell = table.cell(r_idx, c_idx)
+                cell.text = ''
+                para = cell.paragraphs[0]
+                para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                text = re.sub(r'<br\s*/?>', '\n', cell_text)
+                run = para.add_run(text)
+                _set_run_font(run, size_pt=9, bold=True if r_idx == 0 else None)
+
+    # 添加章节标题（Heading 2 样式）
+    heading = doc.add_paragraph(style='Heading 2')
+    run = heading.add_run('七、估价测算过程')
+    run.font.name = '宋体'
+    run.font.size = Pt(10.5)
+    rPr = run._r.get_or_add_rPr()
+    rFonts = rPr.find(qn('w:rFonts'))
+    if rFonts is None:
+        rFonts = OxmlElement('w:rFonts')
+        rPr.insert(0, rFonts)
+    rFonts.set(qn('w:eastAsia'), '宋体')
+
+    # 解析并渲染 Markdown 内容
+    lines = content.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+
+        if not stripped:
+            i += 1
+            continue
+
+        # 跳过顶级标题（已用 Heading 2 替代）
+        if stripped.startswith("# "):
+            i += 1
+            continue
+
+        # ## 以下标题全部用 Normal 样式加粗渲染（与模板一致）
+        if stripped.startswith("## ") or stripped.startswith("### ") or stripped.startswith("#### "):
+            text = re.sub(r'^#{2,6}\s+', '', stripped)
+            _add_normal_para(f"**{text}**")
+            i += 1
+            continue
+
+        # 表格
+        if stripped.startswith("|"):
+            rows_data, i = _parse_table_rows(lines, i)
+            _add_table(rows_data)
+            continue
+
+        # 普通段落
+        _add_normal_para(stripped)
+        i += 1
+
+    os.makedirs(REPORT_OUTPUT_DIR, exist_ok=True)
+    path = os.path.join(REPORT_OUTPUT_DIR, filename)
+    doc.save(path)
     return path

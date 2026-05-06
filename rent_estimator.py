@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-市场租金三源估算模块
-数据源：网站爬取(贝壳/链家/Bing) + 房信通API(售价×租售比) + AI联网查询
-最终取算术平均
+市场租金多轮AI估算模块
+数据源：多轮AI联网查询(交叉验证) + 房信通API(仅参考)
+Round 1: 具体可比案例 → Round 2: 片区市场均价 → Round 3: 综合判断(条件触发)
 """
 
 import re
@@ -17,6 +17,14 @@ from config import (
     RENT_TO_PRICE_RATIO, CITY_TIER,
 )
 
+# 各城市等级×用途的典型租金范围（元/㎡/月），用于约束AI查询
+_RENT_RANGE_BY_TIER = {
+    "一线": {"住宅": (60, 200), "商业": (100, 400), "办公": (80, 300)},
+    "新一线": {"住宅": (30, 100), "商业": (60, 200), "办公": (50, 150)},
+    "二线": {"住宅": (20, 70), "商业": (40, 150), "办公": (30, 100)},
+    "三线及以下": {"住宅": (10, 40), "商业": (20, 80), "办公": (15, 60)},
+}
+
 CITY_CODES = {
     "北京": "bj", "上海": "sh", "深圳": "sz", "广州": "gz",
     "成都": "cd", "杭州": "hz", "武汉": "wh", "重庆": "cq",
@@ -27,22 +35,6 @@ CITY_CODES = {
     "南宁": "nn", "贵阳": "gy", "兰州": "lz", "太原": "ty",
     "石家庄": "sjz", "南昌": "nc", "海口": "hk", "黄石": "huangshi",
 }
-
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                  "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Accept-Language": "zh-CN,zh;q=0.9",
-}
-
-
-def _fetch_url(url, timeout=15):
-    try:
-        req = urllib.request.Request(url, headers=HEADERS)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read().decode("utf-8", errors="ignore")
-    except Exception as e:
-        print(f"  请求失败 {url[:80]}: {e}")
-        return ""
 
 
 def _detect_city(address, city=""):
@@ -57,97 +49,303 @@ def _detect_city(address, city=""):
     return "", ""
 
 
+def _get_city_tier(city_name: str) -> str:
+    """获取城市等级，未找到则返回'三线及以下'。"""
+    name = city_name.replace("市", "")
+    return CITY_TIER.get(name, "三线及以下")
+
+
 def _extract_community_name(address):
     patterns = [
-        r'([一-龥]{2,15}(?:小区|花园|家园|苑|城|府|湾|庭|居|庄|园|阁|轩|台|里|坊|邸|宅|院|寓|都|汇|公馆|华庭|雅苑|嘉园))',
+        r'([一-龥]{2,15}(?:小区|花园|家园|苑|城|府|湾|庭|居|庄|园|阁|轩|台|里|坊|邸|宅|院|寓|都|汇|公馆|华庭|雅苑|嘉园|广场|大厦))',
         r'(?:号|路|街|巷|弄)\s*([一-龥]{2,10})\d+(?:号楼|栋|幢|号)',
     ]
     for pat in patterns:
         m = re.search(pat, address)
         if m:
-            return m.group(1).strip()
+            name = m.group(1).strip()
+            name = re.sub(r'^.*(?:区|街道|镇|乡|路|街)', '', name)
+            if len(name) >= 2:
+                return name
     return ""
 
 
-# === Source 1: 网站爬取 ===
+# === 多轮AI联网查询 ===
 
-def _scrape_beike_rent(city_code, community_name):
-    encoded = urllib.parse.quote(community_name)
-    url = f"https://{city_code}.ke.com/zufang/rs{encoded}/"
-    print(f"  爬取贝壳租房: {url}")
-    html = _fetch_url(url)
-    if not html or len(html) < 500 or "登录" in html[:500] or "验证" in html[:500]:
-        return []
-    return _parse_rent_html(html, "beike")
-
-
-def _scrape_lianjia_rent(city_code, community_name):
-    encoded = urllib.parse.quote(community_name)
-    url = f"https://{city_code}.lianjia.com/zufang/rs{encoded}/"
-    print(f"  爬取链家租房: {url}")
-    html = _fetch_url(url)
-    if not html or len(html) < 500 or "登录" in html[:500] or "验证" in html[:500]:
-        return []
-    return _parse_rent_html(html, "lianjia")
+def _qwen_query(prompt: str) -> str:
+    """调用通义千问联网查询。"""
+    import requests
+    resp = requests.post(
+        f"{DASHSCOPE_BASE_URL}/chat/completions",
+        headers={"Authorization": f"Bearer {DASHSCOPE_API_KEY}", "Content-Type": "application/json"},
+        json={
+            "model": DASHSCOPE_TEXT_MODEL,
+            "messages": [{"role": "user", "content": prompt}],
+            "enable_search": True,
+            "max_tokens": 512,
+        },
+        timeout=60,
+    )
+    resp.raise_for_status()
+    return resp.json()["choices"][0]["message"]["content"].strip()
 
 
-def _parse_rent_html(html, source):
-    results = []
-    # 模式1: XX元/月 + 面积
-    rents_total = re.findall(r'(\d{3,5})\s*元/月', html)
-    areas = re.findall(r'(\d+\.?\d*)\s*(?:㎡|平米|平方米)', html)
-    for i, total in enumerate(rents_total):
-        total_rent = int(total)
-        if total_rent < 200 or total_rent > 50000:
+def _extract_number(text: str) -> float:
+    """从文本中提取数字。如果是范围（如180-220），取中位数。"""
+    # 先检查是否是范围格式（如 180-220, 180–220, 180~220）
+    range_match = re.search(r'(\d+\.?\d*)\s*[-–~]\s*(\d+\.?\d*)', text)
+    if range_match:
+        low = float(range_match.group(1))
+        high = float(range_match.group(2))
+        return round((low + high) / 2, 1)
+
+    # 单个数字提取
+    val_str = re.sub(r'[^\d.]', '', text)
+    if not val_str:
+        nums = re.findall(r'(\d+\.?\d*)', text)
+        if nums:
+            val_str = nums[0]  # 改为取第一个数字（之前是最后一个）
+    try:
+        return float(val_str)
+    except ValueError:
+        return 0.0
+
+
+def _ai_round1_comparables(address: str, city_name: str, usage: str, area: float, community: str) -> tuple:
+    """Round 1: 查询具体可比案例。返回 (中位租金, 案例列表)"""
+    from datetime import date
+    today = date.today()
+    usage_detail = {"商业": "商铺/底商/临街店面/社区商业", "办公": "写字楼/商务中心", "住宅": "住宅/公寓"}.get(usage, usage)
+
+    # 提取区县信息
+    district = ""
+    if "区" in address:
+        m = re.search(r'([^省市]+区)', address)
+        if m:
+            district = m.group(1)
+
+    # 提取街道信息
+    street = ""
+    if "街道" in address:
+        m = re.search(r'([^区]+街道)', address)
+        if m:
+            street = m.group(1)
+
+    # 构建地理限制描述
+    geo_constraint = f"{city_name}{district}"
+    if street:
+        geo_constraint += street
+
+    location_hint = f"{community}周边" if community else address
+
+    area_hint = ""
+    if area < 50:
+        area_hint = "小面积"
+    elif area < 150:
+        area_hint = "中等面积"
+    else:
+        area_hint = "大面积"
+
+    # 城市等级和租金范围约束
+    tier = _get_city_tier(city_name)
+    rent_range = _RENT_RANGE_BY_TIER.get(tier, _RENT_RANGE_BY_TIER["三线及以下"])
+    usage_range = rent_range.get(usage, rent_range.get("商业", (20, 80)))
+    tier_hint = f"\n重要背景：{city_name}属于{tier}城市，该等级城市{usage}物业月租金通常在{usage_range[0]}-{usage_range[1]}元/㎡/月范围内，请据此校准你的估算。\n"
+
+    prompt = (
+        f"请查询{geo_constraint}{location_hint}的{usage}物业（{usage_detail}）近期租赁价格。\n"
+        f"估价对象完整地址：{address}\n"
+        f"估价对象面积约{area}㎡（{area_hint}），用途为{usage}。\n"
+        f"{tier_hint}\n"
+        f"要求：\n"
+        f"1. 地理范围：优先{geo_constraint}范围内，如该范围内案例不足，可扩展至{city_name}其他区域\n"
+        f"2. 用途必须为{usage}（{usage_detail}），不要商业公寓/SOHO/住宅等其他用途\n"
+        f"3. 优先选择同片区、面积相近的案例\n"
+        f"4. 可以是挂牌价或成交价，如果是挂牌价请在描述中注明\n"
+        f"5. 时效性：优先近6个月，最远不超过3年\n"
+        f"6. 租金单位统一为元/㎡/月\n"
+        f"7. 每个案例必须注明所在区县，格式：物业名称（XX区）\n\n"
+        f"请列出3-5个案例，每行格式：\n"
+        f"物业名称（XX区）|面积(㎡)|月租金单价(元/㎡)|数据时间(YYYY-MM)\n"
+        f"最后一行：建议|0|单个数字（如50）|0\n\n"
+        f"注意：建议租金必须是单个数字，不要范围（如40-60）。\n"
+        f"不要其他文字。"
+    )
+
+    print(f"  [Round 1] 查询可比案例: {city_name}{location_hint} {usage}")
+    try:
+        raw = _qwen_query(prompt)
+        print(f"    AI返回:\n{raw}")
+        return _parse_round1(raw)
+    except Exception as e:
+        print(f"    Round 1 失败: {e}")
+        return None, []
+
+
+def _parse_round1(raw: str) -> tuple:
+    """解析Round1响应，返回 (建议租金, 案例列表)"""
+    comparables = []
+    suggested = None
+    skip_keywords = ["排除", "非同一城市", "非同城", "不适用", "暂无", "无法", "未找到"]
+
+    for line in raw.strip().splitlines():
+        if "|" not in line:
             continue
-        item = {"total_rent": total_rent, "source": source}
-        if i < len(areas):
-            area = float(areas[i])
-            if area > 5:
-                item["area"] = area
-                item["rent_per_sqm"] = round(total_rent / area, 1)
-        results.append(item)
-    # 模式2: 直接 XX元/㎡/月
-    per_sqm = re.findall(r'(\d+\.?\d*)\s*元/(?:㎡|平[方米]*)/月', html)
-    for val in per_sqm:
-        rent = float(val)
-        if 5 < rent < 500:
-            results.append({"rent_per_sqm": rent, "source": source})
-    return results
+        parts = line.split("|")
+        if len(parts) < 3:
+            continue
+
+        desc = parts[0].strip()
+        if any(kw in desc for kw in skip_keywords):
+            continue
+
+        if "建议" in desc and len(parts) >= 3:
+            suggested = _extract_number(parts[2])
+            # 过滤异常值（如解析错误导致的超大数字）
+            if suggested > 1000:
+                suggested = None
+        elif len(parts) >= 3:
+            rent = _extract_number(parts[2])
+            if 3 < rent < 500:
+                clean_desc = re.sub(r'[（(].{15,}[）)]', '', desc)
+                clean_desc = clean_desc.strip("，。、 ")[:25]
+                comparables.append({"desc": clean_desc, "rent": rent})
+
+    if not suggested and comparables:
+        suggested = round(statistics.median([c["rent"] for c in comparables]), 1)
+
+    return suggested, comparables
 
 
-def _bing_search_rent(community_name, city_name, usage):
-    query = f"{city_name} {community_name} {usage} 租金 元/㎡/月"
-    encoded = urllib.parse.quote(query)
-    url = f"https://www.bing.com/search?q={encoded}"
-    print(f"  Bing搜索租金: {query}")
-    html = _fetch_url(url, timeout=10)
-    if not html:
-        return []
-    results = []
-    # 元/㎡/月 或 元/平/月
-    per_sqm = re.findall(r'(\d+\.?\d*)\s*元/(?:㎡|平[方米]*)/月', html)
-    for val in per_sqm:
-        rent = float(val)
-        if 5 < rent < 500:
-            results.append({"rent_per_sqm": rent, "source": "bing"})
-    # 总价/面积推算
-    total_and_area = re.findall(r'(\d{3,5})\s*元/月[^。，]*?(\d{2,4})\s*(?:㎡|平)', html)
-    for total, area in total_and_area:
-        t, a = int(total), float(area)
-        if 200 < t < 50000 and a > 10:
-            results.append({"rent_per_sqm": round(t / a, 1), "source": "bing", "area": a})
-    # 兜底：XX元/月 附近有面积
-    if not results:
-        rents = re.findall(r'(\d{3,5})\s*元/月', html)
-        areas = re.findall(r'(\d{2,4})\s*(?:㎡|平米)', html)
-        for i, r in enumerate(rents[:5]):
-            total = int(r)
-            if i < len(areas):
-                a = float(areas[i])
-                if 200 < total < 50000 and a > 10:
-                    results.append({"rent_per_sqm": round(total / a, 1), "source": "bing", "area": a})
-    return results
+def _ai_round2_market_avg(city_name: str, district: str, usage: str, area: float = 0) -> dict:
+    """Round 2: 查询片区市场均价。返回 {avg, low, high, source, time}"""
+    from datetime import date
+    today = date.today()
+
+    usage_subtype = {
+        "商业": "社区底商/临街商铺（非核心商圈购物中心、非甲级商场）",
+        "办公": "普通写字楼/商务办公（非甲级写字楼）",
+        "住宅": "普通住宅/公寓",
+    }.get(usage, usage)
+
+    area_context = ""
+    if area > 0:
+        area_context = f"面积约{area}㎡的"
+
+    # 城市等级和租金范围约束
+    tier = _get_city_tier(city_name)
+    rent_range = _RENT_RANGE_BY_TIER.get(tier, _RENT_RANGE_BY_TIER["三线及以下"])
+    usage_range = rent_range.get(usage, rent_range.get("商业", (20, 80)))
+    tier_hint = f"\n重要背景：{city_name}属于{tier}城市，该等级城市{usage}物业月租金通常在{usage_range[0]}-{usage_range[1]}元/㎡/月范围内。如果你查到的数据明显超出此范围，请核实数据来源是否准确。\n"
+
+    prompt = (
+        f"请查询{city_name}{district}{area_context}{usage}物业（{usage_subtype}）"
+        f"在当前（{today.year}年{today.month}月）的市场租金水平。\n"
+        f"{tier_hint}\n"
+        f"重要说明：\n"
+        f"1. 只查{city_name}{district}范围内的{usage}物业数据\n"
+        f"2. 我需要的是普通{usage}物业的租金，不是高端/甲级物业的租金\n"
+        f"3. 数据来源优先级：租赁平台实际挂牌均价（贝壳/链家/58同城）> 政府租金指导价 > 机构研报\n"
+        f"4. 时效性：优先近6个月数据，最远不超过1年\n"
+        f"5. 如果该区域有明显的租金分化（如核心地段vs普通地段），请取中间水平\n\n"
+        f"请返回以下格式（每行一项）：\n"
+        f"均价|数字（元/㎡/月）\n"
+        f"下限|数字\n"
+        f"上限|数字\n"
+        f"数据来源|来源描述（20字内）\n"
+        f"数据时间|YYYY-MM\n\n"
+        f"不要其他文字。"
+    )
+
+    print(f"  [Round 2] 查询片区均价: {city_name}{district} {usage}")
+    try:
+        raw = _qwen_query(prompt)
+        print(f"    AI返回:\n{raw}")
+        return _parse_round2(raw)
+    except Exception as e:
+        print(f"    Round 2 失败: {e}")
+        return {}
+
+
+def _parse_round2(raw: str) -> dict:
+    """解析Round2响应，返回 {avg, low, high, source, time}"""
+    result = {}
+    for line in raw.strip().splitlines():
+        if "|" not in line:
+            continue
+        key, val = line.split("|", 1)
+        key = key.strip()
+        if key == "均价":
+            result["avg"] = _extract_number(val)
+        elif key == "下限":
+            result["low"] = _extract_number(val)
+        elif key == "上限":
+            result["high"] = _extract_number(val)
+        elif key == "数据来源":
+            result["source"] = val.strip()[:30]
+        elif key == "数据时间":
+            result["time"] = val.strip()
+    return result
+
+
+def _ai_round3_synthesis(address: str, city_name: str, usage: str, area: float,
+                         r1_rent: float, r1_comparables: list,
+                         r2_data: dict, fxt_rent: float) -> tuple:
+    """Round 3: 综合判断（条件触发）。返回 (建议租金, 置信度)"""
+    r1_formatted = "\n".join([f"{c['desc']}：{c['rent']}元/㎡/月" for c in r1_comparables[:5]])
+    if not r1_formatted:
+        r1_formatted = f"中位租金：{r1_rent}元/㎡/月"
+
+    r2_formatted = ""
+    if r2_data.get("avg"):
+        r2_formatted = f"均价：{r2_data['avg']}元/㎡/月"
+        if r2_data.get("low") and r2_data.get("high"):
+            r2_formatted += f"\n范围：{r2_data['low']}-{r2_data['high']}元/㎡/月"
+        if r2_data.get("source"):
+            r2_formatted += f"\n来源：{r2_data['source']}"
+
+    prompt = (
+        f"我在评估{city_name}{address}的{usage}物业月租金，面积{area}㎡。\n"
+        f"已获取以下数据，请帮我综合判断：\n\n"
+        f"【具体案例数据】（来源：周边成交案例查询）\n{r1_formatted}\n\n"
+        f"【片区市场均价】（来源：市场统计数据）\n{r2_formatted or '无数据'}\n\n"
+        f"【售价推算参考】（来源：房信通API售价×租售比）\n"
+        f"推算租金：{fxt_rent}元/㎡/月（仅供参考，租售比为经验值可能不准）\n\n"
+        f"请分析：\n"
+        f"1. 上述数据是否存在明显异常或用途不匹配的情况？如有请指出\n"
+        f"2. 综合以上信息，该物业合理的月租金单价应为多少元/㎡/月？\n"
+        f"3. 你对这个估算的置信度如何？（高/中/低）\n\n"
+        f"返回格式：\n"
+        f"分析|简要分析（30字内）\n"
+        f"建议租金|数字\n"
+        f"置信度|高/中/低"
+    )
+
+    print(f"  [Round 3] 综合判断（R1/R2偏差较大，触发交叉验证）")
+    try:
+        raw = _qwen_query(prompt)
+        print(f"    AI返回:\n{raw}")
+        return _parse_round3(raw)
+    except Exception as e:
+        print(f"    Round 3 失败: {e}")
+        return None, "low"
+
+
+def _parse_round3(raw: str) -> tuple:
+    """解析Round3响应，返回 (建议租金, 置信度)"""
+    rent, confidence = None, "low"
+    for line in raw.strip().splitlines():
+        if "建议租金" in line and "|" in line:
+            rent = _extract_number(line.split("|")[1])
+        elif "置信度" in line and "|" in line:
+            conf_text = line.split("|")[1].strip()
+            if "高" in conf_text:
+                confidence = "high"
+            elif "中" in conf_text:
+                confidence = "medium"
+            else:
+                confidence = "low"
+    return rent, confidence
 
 
 # === Source 2: 房信通 API (售价 → 租金) ===
@@ -193,8 +391,8 @@ def _call_fxt_api(address):
 
 def _fxt_price_to_rent(unit_price, city, usage):
     city_name = city.replace("市", "")
-    tier = CITY_TIER.get(city_name, "三线")
-    ratios = RENT_TO_PRICE_RATIO.get(tier, RENT_TO_PRICE_RATIO["三线"])
+    tier = CITY_TIER.get(city_name, "三线及以下")
+    ratios = RENT_TO_PRICE_RATIO.get(tier, RENT_TO_PRICE_RATIO.get("三线及以下", {}))
     usage_key = "住宅" if "住宅" in usage else ("办公" if "办公" in usage else "商业")
     ratio = ratios.get(usage_key, ratios["住宅"])
     monthly_rent = round(unit_price * ratio, 1)
@@ -202,103 +400,13 @@ def _fxt_price_to_rent(unit_price, city, usage):
     return monthly_rent
 
 
-# === Source 3: AI 联网查询 ===
-
-def _ai_estimate_rent(address, usage, area, web_comparables=None, city_name="", fxt_rent=None):
-    prompt = (
-        f"我需要查询{city_name or ''}{address}周边同类{usage}物业的月租金单价。\n"
-        f"估价对象面积约{area}㎡。\n"
-        f"严格要求：\n"
-        f"1. 只选择{city_name or '本市'}本地的物业，严禁引用其他城市数据\n"
-        f"2. 租金单位为元/㎡/月\n"
-        f"3. {city_name or '本市'}是三四线城市，商铺租金通常在20-80元/㎡/月范围\n"
-        f"4. 请返回市场实际成交租金（非挂牌报价），挂牌价通常比成交价高20-30%\n"
-        f"请列出3个可比案例，每行格式：简短描述（不超过15字）|租金数字\n"
-        f"最后一行：建议|数字\n"
-        f"不要其他文字。"
-    )
-    try:
-        import requests
-        resp = requests.post(
-            f"{DASHSCOPE_BASE_URL}/chat/completions",
-            headers={"Authorization": f"Bearer {DASHSCOPE_API_KEY}", "Content-Type": "application/json"},
-            json={
-                "model": DASHSCOPE_TEXT_MODEL,
-                "messages": [{"role": "user", "content": prompt}],
-                "enable_search": True,
-                "max_tokens": 512,
-            },
-            timeout=60,
-        )
-        resp.raise_for_status()
-        raw = resp.json()["choices"][0]["message"]["content"].strip()
-        print(f"  AI租金查询:\n{raw}")
-        return _parse_ai_rent_response(raw)
-    except Exception as e:
-        print(f"  AI查询失败: {e}")
-        return None, []
-
-
-def _parse_ai_rent_response(raw):
-    comparables = []
-    suggested = None
-    skip_keywords = ["排除", "非同一城市", "非同城", "不适用"]
-    for line in raw.strip().splitlines():
-        if "|" not in line:
-            continue
-        parts = line.rsplit("|", 1)
-        if len(parts) < 2:
-            continue
-        desc = parts[0].strip()
-        if any(kw in desc for kw in skip_keywords):
-            continue
-        val_str = re.sub(r'[^\d.]', '', parts[1].strip())
-        if not val_str:
-            nums = re.findall(r'(\d+\.?\d*)', parts[1])
-            if nums:
-                val_str = nums[-1]
-        try:
-            val = float(val_str)
-        except ValueError:
-            continue
-        if "建议" in desc:
-            suggested = val
-        elif 3 < val < 500:
-            clean_desc = re.sub(r'[（(].{15,}[）)]', '', desc)
-            clean_desc = re.sub(r'[_丨|].*$', '', clean_desc)
-            clean_desc = clean_desc.strip("，。、 ")[:25]
-            comparables.append({"desc": clean_desc, "rent": val})
-    if not suggested and comparables:
-        suggested = round(sum(c["rent"] for c in comparables) / len(comparables), 1)
-    return suggested, comparables
-
-
-# === 过滤与聚合 ===
-
-def _filter_rent_comparables(comparables, target_area):
-    if not comparables or not target_area:
-        return comparables
-    filtered = []
-    for item in comparables:
-        if "area" in item:
-            if abs(item["area"] - target_area) / target_area > 0.2:
-                continue
-        filtered.append(item)
-    return filtered if filtered else comparables
-
-
-def _calc_web_rent(comparables):
-    rents = [c["rent_per_sqm"] for c in comparables if "rent_per_sqm" in c and c["rent_per_sqm"] > 0]
-    if not rents:
-        return None
-    return round(statistics.median(rents), 1)
 
 
 # === 主入口 ===
 
 def estimate_rent(address, usage, area, city=""):
     """
-    三源估算月租金。
+    多轮AI联网查询估算月租金。
     Returns: {
         "monthly_rent": float or None,
         "comparables": [{"desc": str, "rent": float}],
@@ -312,26 +420,44 @@ def estimate_rent(address, usage, area, city=""):
     area = float(area)
     city_code, city_name = _detect_city(address, city)
     community = _extract_community_name(address)
-    print(f"\n【三源租金估算】{address}")
+    print(f"\n【多轮AI租金估算】{address}")
     print(f"  用途={usage}, 面积={area}㎡, 城市={city_name or city}, 小区={community or '(未识别)'}")
 
-    # === Source 1: 网站爬取 ===
-    web_comparables = []
-    if city_code and community:
-        web_comparables = _scrape_beike_rent(city_code, community)
-        if not web_comparables:
-            web_comparables = _scrape_lianjia_rent(city_code, community)
-    if not web_comparables:
-        search_name = community or address.split("号")[0] if "号" in address else address[-15:]
-        web_comparables = _bing_search_rent(search_name, city_name or city, usage)
+    # === Round 1: 具体可比案例 ===
+    r1_rent, r1_comparables = _ai_round1_comparables(address, city_name or city, usage, area, community)
 
-    filtered_web = _filter_rent_comparables(web_comparables, area)
-    web_rent = _calc_web_rent(filtered_web)
-    print(f"  网站数据: {len(web_comparables)}条原始, {len(filtered_web)}条过滤后, 中位租金={web_rent}")
+    # 城市等级范围过滤：剔除明显超出合理范围的案例
+    tier = _get_city_tier(city_name or city)
+    rent_range = _RENT_RANGE_BY_TIER.get(tier, _RENT_RANGE_BY_TIER["三线及以下"])
+    usage_range = rent_range.get(usage, rent_range.get("商业", (20, 80)))
+    range_lower, range_upper = usage_range[0] * 0.5, usage_range[1] * 2.0
+    if r1_comparables:
+        filtered = [c for c in r1_comparables if range_lower <= c["rent"] <= range_upper]
+        if filtered and len(filtered) < len(r1_comparables):
+            removed = len(r1_comparables) - len(filtered)
+            print(f"  范围过滤: 剔除{removed}个超出{tier}城市合理范围({range_lower:.0f}-{range_upper:.0f})的案例")
+            r1_comparables = filtered
+            if r1_comparables:
+                r1_rent = round(statistics.median([c["rent"] for c in r1_comparables]), 1)
 
-    # === Source 2: 房信通 API ===
+    print(f"  Round 1 结果: 建议租金={r1_rent}, 案例数={len(r1_comparables)}")
+
+    # === Round 2: 片区市场均价 ===
+    district = ""
+    if "区" in address:
+        m = re.search(r'([^省市]+区)', address)
+        if m:
+            district = m.group(1)
+    r2_data = _ai_round2_market_avg(city_name or city, district or "全市", usage, area)
+    r2_rent = r2_data.get("avg")
+    # Round 2 范围校验
+    if r2_rent and r2_rent > range_upper * 2.0:
+        print(f"  ⚠️ Round 2 均价{r2_rent}超出{tier}城市合理范围上限{range_upper}×2，标记为不可靠")
+        r2_rent = None
+    print(f"  Round 2 结果: 均价={r2_rent}, 范围={r2_data.get('low')}-{r2_data.get('high')}")
+
+    # === FXT 参考（不参与主计算，仅异常检测） ===
     fxt_rent = None
-    # 简化地址：去掉房号细节，房信通只需到门牌号级别
     fxt_address = address
     m = re.match(r'(.+?路\d+)[-号]', address)
     if m:
@@ -345,79 +471,94 @@ def estimate_rent(address, usage, area, city=""):
     else:
         print("  房信通: 无数据")
 
-    # === Source 3: AI 联网查询 ===
-    ai_rent, ai_comparables = _ai_estimate_rent(address, usage, area, filtered_web, city_name or city, fxt_rent)
-    print(f"  AI建议租金: {ai_rent}")
-
-    # === 三源聚合（FXT 为锚点，AI 偏差过大时降权） ===
-    sources = []
-    if web_rent:
-        sources.append(("web", web_rent))
-    if fxt_rent:
-        sources.append(("fxt", fxt_rent))
-    if ai_rent:
-        sources.append(("ai", ai_rent))
-
-    if len(sources) >= 2 and fxt_rent and ai_rent:
-        ratio = ai_rent / fxt_rent if fxt_rent > 0 else 999
-        if ratio > 1.8 or ratio < 0.55:
-            print(f"  [FXT剔除] ai={ai_rent}与fxt={fxt_rent}偏差{ratio:.1f}倍（>2倍），FXT数据不可靠，仅采用AI结果")
-            sources = [s for s in sources if s[0] != "fxt"]
-    elif len(sources) >= 2 and not fxt_rent:
-        values = [v for _, v in sources]
-        median_val = sorted(values)[len(values) // 2]
-        filtered_sources = []
-        for name, val in sources:
-            r = val / median_val if median_val > 0 else 0
-            if 0.33 < r < 3.0:
-                filtered_sources.append((name, val))
-            else:
-                print(f"  [异常值剔除] {name}={val}，偏离中位数{median_val}过大，已排除")
-        if filtered_sources:
-            sources = filtered_sources
-
+    # === 聚合逻辑 ===
     monthly_rent = None
     method = "none"
     confidence = "low"
+    output_comparables = r1_comparables[:3] if r1_comparables else []
 
-    if sources:
-        monthly_rent = round(sum(v for _, v in sources) / len(sources), 1)
-        source_names = [s[0] for s in sources]
-        if len(sources) == 3:
-            method = "triple"
-        elif len(sources) == 2:
-            method = "+".join(source_names)
-        else:
-            method = source_names[0] + "_only"
-        prices = [v for _, v in sources]
-        if len(prices) >= 2:
-            max_p, min_p = max(prices), min(prices)
-            diff_rate = (max_p - min_p) / max_p if max_p > 0 else 0
-            if len(prices) == 3 and diff_rate < 0.15:
-                confidence = "high"
-            elif diff_rate < 0.2:
-                confidence = "medium"
+    if r1_rent and r2_rent:
+        # 两轮都有结果，计算偏差
+        deviation = abs(r1_rent - r2_rent) / max(r1_rent, r2_rent)
+        print(f"  R1/R2偏差: {deviation*100:.1f}%")
+
+        if deviation < 0.30:
+            monthly_rent = round(r1_rent * 0.6 + r2_rent * 0.4, 1)
+            method = "multi_round_consensus"
+            confidence = "high"
+            print(f"  偏差<30%，直接加权: R1×0.6 + R2×0.4 = {monthly_rent}")
+        elif deviation < 0.50:
+            # 触发 Round 3
+            r3_rent, r3_conf = _ai_round3_synthesis(
+                address, city_name or city, usage, area,
+                r1_rent, r1_comparables, r2_data, fxt_rent or 0
+            )
+            if r3_rent and 3 < r3_rent < 500:
+                monthly_rent = round(r3_rent, 1)
+                method = "multi_round_r3"
+                confidence = r3_conf if r3_conf in ("high", "medium", "low") else "medium"
             else:
+                monthly_rent = round(r1_rent * 0.6 + r2_rent * 0.4, 1)
+                method = "multi_round_weighted"
+                confidence = "medium"
+        else:
+            # 偏差>50%，触发 Round 3
+            r3_rent, r3_conf = _ai_round3_synthesis(
+                address, city_name or city, usage, area,
+                r1_rent, r1_comparables, r2_data, fxt_rent or 0
+            )
+            if r3_rent and 3 < r3_rent < 500:
+                monthly_rent = round(r3_rent, 1)
+                method = "multi_round_r3"
+                confidence = r3_conf if r3_conf in ("high", "medium", "low") else "low"
+            else:
+                monthly_rent = round(r1_rent * 0.6 + r2_rent * 0.4, 1)
+                method = "multi_round_weighted"
                 confidence = "low"
-        elif sources[0][0] == "fxt":
-            confidence = "medium"
 
-    # 构建兼容 PropertyInput 的 comparables（只用 AI 真实案例，FXT 仅参与均价计算不展示）
-    output_comparables = []
-    if ai_comparables:
-        output_comparables = ai_comparables[:3]
-    if not output_comparables and web_rent:
-        output_comparables = [{"desc": f"网络数据({city_name or city}{usage})", "rent": web_rent}]
+    elif r1_rent:
+        monthly_rent = round(r1_rent, 1)
+        method = "round1_only"
+        confidence = "medium"
+    elif r2_rent:
+        monthly_rent = round(r2_rent, 1)
+        method = "round2_only"
+        confidence = "medium"
+        if not output_comparables and r2_data.get("source"):
+            output_comparables = [{"desc": f"{city_name or city}{usage}片区均价", "rent": r2_rent}]
+    elif fxt_rent:
+        monthly_rent = round(fxt_rent, 1)
+        method = "fxt_only"
+        confidence = "low"
+        output_comparables = [{"desc": f"房信通售价推算({city_name or city})", "rent": fxt_rent}]
 
-    print(f"  三源结果: web={web_rent}, fxt={fxt_rent}, ai={ai_rent}")
+    # FXT 异常检测（仅输出警告，不影响结果）
+    if monthly_rent and fxt_rent:
+        ratio = monthly_rent / fxt_rent if fxt_rent > 0 else 0
+        if ratio > 3.0 or ratio < 0.33:
+            print(f"  ⚠️ FXT偏差警告: 最终租金{monthly_rent} vs FXT推算{fxt_rent}，偏差{ratio:.1f}倍")
+
+    # 城市等级范围校验
+    effective_city = city_name or city
+    if monthly_rent and effective_city:
+        tier = _get_city_tier(effective_city)
+        rent_range = _RENT_RANGE_BY_TIER.get(tier, _RENT_RANGE_BY_TIER["三线及以下"])
+        usage_range = rent_range.get(usage, rent_range.get("商业", (20, 80)))
+        range_upper = usage_range[1]
+        if monthly_rent > range_upper * 1.5:
+            print(f"  ⚠️ 范围校验警告: 最终租金{monthly_rent}元/㎡ 超出{tier}城市{usage}物业典型上限{range_upper}元/㎡的1.5倍")
+            print(f"    可能原因：AI数据不准确，建议人工确认")
+            confidence = "low"
+
+    print(f"  三轮结果: R1={r1_rent}, R2={r2_rent}, FXT={fxt_rent}")
     print(f"  最终月租金: {monthly_rent} 元/㎡/月 ({method}, 置信度={confidence})")
 
     return {
         "monthly_rent": monthly_rent,
         "comparables": output_comparables,
-        "web_rent": web_rent,
+        "web_rent": r2_rent,
         "fxt_rent": fxt_rent,
-        "ai_rent": ai_rent,
+        "ai_rent": r1_rent,
         "method": method,
         "confidence": confidence,
     }

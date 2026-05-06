@@ -1,0 +1,63 @@
+# 收益法计算参数默认配置
+# 参数优先级：用户输入 > 市场调查数据 > 物业类型模板 > 全局默认值 > fallback值（需警告）
+
+# ── 全局 fallback（最低优先级，使用时必须警告） ──
+fallback:
+  vacancy_rate:
+    value: 0.03
+    source: "行业经验值"
+    date: "2026-01-01"
+    description: "空置率通用 fallback，仅在 API 查询失败时使用"
+  deposit_rate:
+    value: 0.015
+    source: "中国人民银行2024年10月基准利率"
+    date: "2024-10-21"
+    description: "一年期定期存款基准利率"
+
+# ── 物业类型模板（中优先级） ──
+templates:
+  住宅:
+    management_fee_rate: 0.01
+    maintenance_fee_rate: 0.01
+    insurance_fee_rate: 0.001
+  商业:
+    management_fee_rate: 0.015
+    maintenance_fee_rate: 0.01
+    insurance_fee_rate: 0.001
+  办公:
+    management_fee_rate: 0.015
+    maintenance_fee_rate: 0.01
+    insurance_fee_rate: 0.001
+  工业:
+    management_fee_rate: 0.01
+    maintenance_fee_rate: 0.015
+    insurance_fee_rate: 0.001
+
+# ── 报酬率分项参考范围（仅供提示，不作为默认值） ──
+discount_rate_reference:
+  investment_risk:
+    description: "投资风险补偿率"
+    typical_range: [0.01, 0.03]
+  management_burden:
+    description: "管理负担补偿率"
+    typical_range: [0.01, 0.02]
+  liquidity_discount:
+    description: "缺乏流动性补偿率"
+    typical_range: [0.005, 0.02]
+  investment_preference:
+    description: "投资带来的优惠率（负值表示优惠）"
+    typical_range: [-0.01, 0.0]
+
+# ── 验证参数范围 ──
+validation:
+  replacement_cost_range:
+    钢混结构: [1500, 5000]
+    钢结构: [2000, 6000]
+    混合结构: [1200, 3500]
+    砖混结构: [1000, 3000]
+    砖木结构: [600, 2000]
+    简易结构: [300, 1200]
+  thresholds:
+    rent_deviation_pct: 20
+    renewal_rate_deviation_pct: 10
+    deposit_months_range: [1, 6]

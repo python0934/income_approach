@@ -42,9 +42,14 @@ class PropertyInput:
     tax_rate: float
     tax_explanation: str
 
+    management_fee_rate: float = None
+    maintenance_fee_rate: float = None
+    insurance_fee_rate: float = None
+
     comparable_rents: list = field(default_factory=list)  # [{"desc": str, "rent": float}]
     valuation_date: date = field(default_factory=date.today)
     location: str = "市区"  # 房产所在区位：市区/县城/农村
+    warnings: list = field(default_factory=list)  # [{"param": str, "value": ..., "message": str}]
 
 
 @dataclass
@@ -87,9 +92,13 @@ def calculate(p: PropertyInput) -> CalcResult:
     deposit_interest = round(p.monthly_rent_per_sqm * p.deposit_rate * p.deposit_months, 2)
     gross_income = round(annual_rent + deposit_interest, 2)
 
-    management_fee = round(gross_income * 0.01, 2)
-    maintenance_fee = round(p.replacement_cost * 0.01, 2)
-    insurance_fee = round(p.replacement_cost * p.renewal_rate * 0.001, 2)
+    mgmt_rate = p.management_fee_rate if p.management_fee_rate is not None else 0.01
+    maint_rate = p.maintenance_fee_rate if p.maintenance_fee_rate is not None else 0.01
+    insur_rate = p.insurance_fee_rate if p.insurance_fee_rate is not None else 0.001
+
+    management_fee = round(gross_income * mgmt_rate, 2)
+    maintenance_fee = round(p.replacement_cost * maint_rate, 2)
+    insurance_fee = round(p.replacement_cost * p.renewal_rate * insur_rate, 2)
     tax_fee = round(gross_income * p.tax_rate, 2)
     opex = round(management_fee + maintenance_fee + insurance_fee + tax_fee, 2)
 
