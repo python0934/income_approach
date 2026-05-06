@@ -1,6 +1,6 @@
 # 房地产收益法自动估价系统
 
-输入房产证图片，通过 OCR 识别 → 参数采集 → 收益法计算 → 生成符合《房地产估价规范》(GB/T 50291) 格式的 Markdown 收益法测算过程报告。
+输入房产证图片，通过 OCR 识别 → 参数采集 → 收益法计算 → 生成符合《房地产估价规范》(GB/T 50291) 格式的 Word 收益法测算报告。
 
 ## 功能特性
 
@@ -14,14 +14,15 @@
 - **参数校验**：内置验证器，对重置价格范围、租金偏差、成新率一致性等进行自动校验
 - **结果校验**：用估价单价×租售比反推隐含租金，与输入租金对比，判断结果是否偏离市场；Y-g 敏感度分析，提示参数微小变化对结果的影响
 - **参考参数组合**：按城市等级×物业用途提供历史典型参数组合（报酬率分项、租金趋势、空置率等），辅助用户决策
-- **规范格式报告**：生成含税率表、累加法说明、公式推导、参数说明的完整 Markdown 估价报告
+- **规范格式报告**：基于模板生成含税率表、累加法说明、公式推导、参数说明的完整 Word 估价报告
 
 ## 项目结构
 
 ```
 ├── main.py              # 主流程入口（OCR → 采集 → 计算 → 报告）
 ├── calculator.py        # 收益法计算引擎（PropertyInput / CalcResult）
-├── report.py            # 报告生成（严格对齐估价规范模板）
+├── report.py            # Markdown 报告生成（已弃用）
+├── report_docx.py       # Word 报告生成（基于占位符模板）
 ├── ocr.py               # 房产证图片 OCR（多图合并，先到优先）
 ├── tax.py               # 税率计算（从 tax_config.yaml 加载，含 fallback）
 ├── search.py            # CLI 交互式参数采集（联网查询 + 用户输入）
@@ -38,9 +39,15 @@
 │   ├── rent_ratio.json  # 租售比参考表（按城市等级×物业类型）
 │   └── reference_params.yaml  # 参考参数组合（按城市等级×物业用途）
 ├── test_case.py         # 计算逻辑数值验证（15个测试用例）
-├── test_full.py         # 端到端集成测试（含报告生成）
+├── test_full.py         # 端到端集成测试（含 Word 报告生成）
+├── test_docx_report.py  # Word 报告生成测试（24字段验证）
 ├── test_ocr_shenzhen.py # OCR识别测试（深圳房产证）
 ├── test_report_shenzhen.py  # 完整报告生成测试（深圳商业物业）
+├── scripts/
+│   └── create_placeholder_template.py  # 占位符模板生成脚本（一次性）
+├── template/            # Word 模板目录
+│   ├── 黄石西塞山区3套商铺.docx  # 原始模板
+│   └── 估价测算_占位符模板.docx  # 占位符模板（自动生成）
 └── output/              # 报告输出目录（可通过环境变量覆盖）
 ```
 
@@ -78,8 +85,11 @@ INCOME_REPORT_DIR=/path/to/output
 ### 3. 运行
 
 ```bash
-# 完整端到端测试（含报告生成）
+# 完整端到端测试（含 Word 报告生成）
 PYTHONUTF8=1 python test_full.py
+
+# Word 报告生成测试（24字段验证）
+PYTHONUTF8=1 python test_docx_report.py
 
 # 仅验证计算逻辑（15个测试用例）
 PYTHONUTF8=1 python test_case.py
@@ -345,12 +355,19 @@ Y = 无风险报酬率 + 投资风险 + 管理负担 + 缺乏流动性 - 投资�
 运行完成后，报告保存至 `INCOME_REPORT_DIR` 指定目录（默认 `output/`），文件名格式：
 
 ```
-收益法测算_{地址}_{日期}.md
+收益法测算_{地址}_{日期}.docx
 ```
 
-报告包含：
+报告基于 `template/估价测算_占位符模板.docx` 生成，包含：
 1. 收益期估计
 2. 年净收益预测（含租金、运营费用明细）
 3. 报酬率确定（累加法分项表）
 4. 收益价值测算（三段公式推导）
 5. 参数说明（使用默认值的警告，如有）
+
+**Word 报告生成说明：**
+- 采用两阶段生成：占位符模板 + 运行时数据替换
+- 只修改第28-34页（七、估价测算过程）
+- 保留模板其他部分（封面、目录、其他章节）不变
+- 所有数据字段严格匹配 PropertyInput 和 CalcResult
+- 首次使用前需运行：`PYTHONUTF8=1 python scripts/create_placeholder_template.py`

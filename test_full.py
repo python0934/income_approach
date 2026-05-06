@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from datetime import date
 from calculator import PropertyInput, calculate
-from report import generate, save_report
+from report_docx import generate_docx_report
 
 p = PropertyInput(
     building_area=68.14,
@@ -53,9 +53,6 @@ p = PropertyInput(
 )
 
 r = calculate(p)
-report = generate(p, r)
-path = save_report(report, "测试_收益法测算_西塞山湖滨东路.md")
+path = generate_docx_report(p, r, "测试_收益法测算_西塞山湖滨东路.docx")
 
-print("报告已保存至：", path)
-print()
-print(report)
+print("Word 报告已保存至：", path)

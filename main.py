@@ -19,6 +19,7 @@ from search import (get_deposit_rate, get_market_rent, get_replacement_cost,
 from tax import compute_tax
 from calculator import PropertyInput, calculate
 from report import generate, save_report
+from report_docx import generate_docx_report
 from map_module import analyze_location
 from validator import apply_validation
 from params import get_template, flush_warnings
@@ -247,11 +248,10 @@ def process_one(image_paths: list[str], idx: int) -> None:
         for w in p.warnings:
             print(f"  - {w['message']}")
 
-    # 12. 生成报告
-    report_text = generate(p, result, location_description=location_desc)
+    # 12. 生成报告（Word 格式）
     safe_addr = info["address"].replace("/", "_").replace("\\", "_")[:30]
-    filename = f"收益法测算_{safe_addr}_{date.today().strftime('%Y%m%d')}.md"
-    path = save_report(report_text, filename)
+    filename = f"收益法测算_{safe_addr}_{date.today().strftime('%Y%m%d')}.docx"
+    path = generate_docx_report(p, result, filename)
 
     print(f"\n【测算完成】")
     print(f"  单价：{result.unit_price:,.0f} 元/㎡")
