@@ -12,7 +12,7 @@ if sys.platform == "win32" and os.environ.get("PYTHONUTF8") != "1":
 from datetime import date, datetime
 
 from config import STRUCTURE_LIFESPAN
-from ocr import extract_from_image, confirm_and_patch
+from ocr import extract_from_images, fill_required_fields
 from search import (get_deposit_rate, get_market_rent, get_replacement_cost,
                     query_vacancy_rate, query_renewal_rate,
                     query_discount_rate_components, query_rental_trend)
@@ -20,6 +20,7 @@ from tax import compute_tax
 from calculator import PropertyInput, calculate
 from report import generate, save_report
 from map_module import analyze_location
+from validator import apply_validation
 
 
 def _input_float(prompt: str, default: float = None) -> float:
@@ -47,7 +48,7 @@ def _input_int(prompt: str, default: int = None) -> int:
 
 
 def collect_image_paths() -> list[str]:
-    print("请依次输入房产证图片路径，输入空行结束：")
+    print("请依次输入同一份房产证的图片路径，输入空行结束：")
     paths = []
     while True:
         p = input(f"  图片{len(paths)+1}路径：").strip().strip('"')
@@ -64,39 +65,19 @@ def collect_image_paths() -> list[str]:
 
 
 def infer_auto_params(info: dict) -> dict:
-    """从 OCR 数据自动推断无需用户交互的参数。"""
+    """从 OCR 数据自动推断参数，无需用户交互。"""
     district = info.get("district", "")
     usage = info.get("usage", "")
     owner_type = info.get("owner_type", "")
     is_residential = "住宅" in usage
 
-    location = "县城" if "县" in district else "市区"
-    taxpayer_type = "一般" if owner_type == "企业" else "小规模"
-    effective_lease_rate = 1.0 if is_residential else 0.95
-    deposit_months = 2 if is_residential else 3
+    info["location"] = "县城" if "县" in district else "市区"
+    info["taxpayer_type"] = "一般" if owner_type == "企业" else "小规模"
+    info["effective_lease_rate"] = 1.0 if is_residential else 0.95
+    info["deposit_months"] = 2 if is_residential else 3
 
-    print("\n【自动推断参数】（直接回车全部确认，输入'n'逐项修改）")
-    print(f"  区位：{location}  纳税人类型：{taxpayer_type}")
-    print(f"  有效出租率：{effective_lease_rate*100:.0f}%  押金月数：{deposit_months}个月")
-    choice = input("  确认以上参数？[回车确认 / n逐项修改]：").strip().lower()
-    if choice == "n":
-        loc_in = input(f"  区位（市区/县城/农村）[{location}]：").strip()
-        if loc_in:
-            location = loc_in
-        tp_in = input(f"  纳税人类型（一般/小规模）[{taxpayer_type}]：").strip()
-        if tp_in:
-            taxpayer_type = tp_in
-        elr_in = input(f"  有效出租率（0-1）[{effective_lease_rate}]：").strip()
-        if elr_in:
-            effective_lease_rate = float(elr_in)
-        dm_in = input(f"  押金月数[{deposit_months}]：").strip()
-        if dm_in:
-            deposit_months = int(dm_in)
-
-    info["location"] = location
-    info["taxpayer_type"] = taxpayer_type
-    info["effective_lease_rate"] = effective_lease_rate
-    info["deposit_months"] = deposit_months
+    print(f"\n【自动推断】区位：{info['location']}  纳税人：{info['taxpayer_type']}  "
+          f"有效出租率：{info['effective_lease_rate']*100:.0f}%  押金：{info['deposit_months']}个月")
     return info
 
 
@@ -122,15 +103,15 @@ def collect_smart_inputs(info: dict, deposit_rate: float, structure: str, lifesp
     return info
 
 
-def process_one(image_path: str, idx: int) -> None:
+def process_one(image_paths: list[str], idx: int) -> None:
     print(f"\n{'='*60}")
-    print(f"处理估价对象 #{idx}：{image_path}")
+    print(f"处理估价对象 #{idx}（共{len(image_paths)}张图片）")
     print('='*60)
 
-    # 1. OCR
+    # 1. OCR（多张图片合并）
     print("\n正在识别房产证图片...")
-    info = extract_from_image(image_path)
-    info = confirm_and_patch(info)
+    info = extract_from_images(image_paths)
+    info = fill_required_fields(info)
 
     # 2. 区位分析（百度地图）
     print("\n正在获取区位信息...")
@@ -156,7 +137,7 @@ def process_one(image_path: str, idx: int) -> None:
 
     # 4. 联网查询
     deposit_rate = get_deposit_rate()
-    monthly_rent, comparables = get_market_rent(info["address"], info["usage"], float(info["building_area"]))
+    monthly_rent, comparables = get_market_rent(info["address"], info["usage"], float(info["building_area"]), info.get("city", ""))
     replacement_cost = get_replacement_cost(info["city"], structure)
 
     # 5. 自动推断参数
@@ -165,18 +146,21 @@ def process_one(image_path: str, idx: int) -> None:
     # 6. 税率自动计算
     tax_result = compute_tax(info["owner_type"], info["usage"], info["location"], info["taxpayer_type"])
     print(f"\n【税率判断结果】\n{tax_result.explanation}")
-    confirm = input("\n  是否采用以上税率？（直接回车确认，输入新税率则覆盖）：").strip()
-    if confirm:
-        tax_rate = float(confirm)
-        tax_explanation = f"  · 用户手动指定合计税率：{tax_rate*100:.3f}%"
-    else:
-        tax_rate = tax_result.total_rate
-        tax_explanation = tax_result.explanation
+    tax_rate = tax_result.total_rate
+    tax_explanation = tax_result.explanation
 
     # 7. AI 智能采集剩余参数
     info = collect_smart_inputs(info, deposit_rate, structure, lifespan)
 
-    # 8. 构建输入对象
+    # 8. 构建输入对象（确保 growth_rate < Y）
+    Y_computed = (info["risk_free_rate"] + info["investment_risk"]
+                  + info["management_burden"] + info["liquidity_discount"]
+                  + info["investment_preference"])
+    if info["growth_rate"] >= Y_computed:
+        adjusted = round(Y_computed - 0.005, 4)
+        print(f"  [自动修正] growth_rate({info['growth_rate']}) >= Y({Y_computed:.4f})，已调整为 {adjusted}")
+        info["growth_rate"] = adjusted
+
     land_expire = datetime.strptime(info["land_expire_date"], "%Y-%m-%d").date()
     p = PropertyInput(
         building_area=float(info["building_area"]),
@@ -206,11 +190,13 @@ def process_one(image_path: str, idx: int) -> None:
         tax_rate=tax_rate,
         tax_explanation=tax_explanation,
         comparable_rents=comparables,
-        valuation_date=date.today(),
+        valuation_date=info.get("valuation_date") or date.today(),
         location=info["location"],
     )
 
     # 9. 计算
+    print("\n【Step 9】规则校验...")
+    apply_validation(p)
     result = calculate(p)
 
     # 10. 生成报告
@@ -227,13 +213,18 @@ def process_one(image_path: str, idx: int) -> None:
 
 def main():
     print("=== 收益法自动估价系统 ===\n")
-    paths = collect_image_paths()
-    for i, path in enumerate(paths, 1):
+    idx = 1
+    while True:
+        print(f"\n--- 估价对象 #{idx} ---")
+        paths = collect_image_paths()
         try:
-            process_one(path, i)
+            process_one(paths, idx)
         except Exception as e:
             print(f"\n  处理失败：{e}", file=sys.stderr)
-            continue
+        idx += 1
+        again = input("\n继续处理下一个估价对象？[回车继续 / n退出]：").strip().lower()
+        if again == "n":
+            break
     print("\n全部处理完成。")
 
 

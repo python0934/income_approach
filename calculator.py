@@ -104,6 +104,8 @@ def calculate(p: PropertyInput) -> CalcResult:
     n1 = p.stable_years
     n2 = income_period - n1
     g = p.growth_rate
+    assert Y > g, f"折现率Y({Y})必须大于增长率g({g})"
+    assert n2 >= 0, f"稳定期({n1})不得超过收益期({income_period:.1f})"
 
     v1 = round(net_income / Y * (1 - 1 / (1 + Y) ** n1), 2)
     v2 = round(net_income / (Y - g) * (1 - ((1 + g) / (1 + Y)) ** n2) / (1 + Y) ** n1, 2)

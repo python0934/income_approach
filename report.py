@@ -298,14 +298,6 @@ def generate(p: PropertyInput, r: CalcResult, location_description: str = "") ->
         f"",
     ]
 
-    if location_description:
-        lines += [
-            f"## 区位状况描述与分析",
-            f"",
-            location_description,
-            f"",
-        ]
-
     lines += [
         f"## 1. 估计未来收益期",
         f"",
