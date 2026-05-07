@@ -134,7 +134,7 @@ def query_discount_rate_components(city: str, usage: str) -> dict:
             val = input(f"    {label}{hint}：").strip()
             try:
                 v = float(val)
-                return v / 100 if abs(v) > 0.5 else v
+                return v / 100
             except ValueError:
                 print("    请输入数字（如 1.5 表示1.5%）。")
 
@@ -171,7 +171,7 @@ def query_rental_trend(city: str, usage: str, discount_rate: float = None) -> tu
         val = input("    之后的年租金增长率(%)（如3表示3%）：").strip()
         try:
             g = float(val)
-            growth_rate = g / 100 if abs(g) > 0.5 else g
+            growth_rate = g / 100
 
             # 敏感度提示
             if discount_rate is not None:

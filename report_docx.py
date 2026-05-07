@@ -44,10 +44,10 @@ def generate_docx_report(p: PropertyInput, r: CalcResult, filename: str) -> str:
     Returns:
         生成的文件路径
     """
-    # 读取占位符模板
+    # 读取占位符模板（使用v2_fixed版本）
     template_path = os.path.join(
         os.path.dirname(REPORT_TEMPLATE_DOCX),
-        "估价测算_占位符模板.docx"
+        "估价测算_占位符模板_v2_fixed.docx"
     )
 
     if not os.path.exists(template_path):
@@ -58,24 +58,63 @@ def generate_docx_report(p: PropertyInput, r: CalcResult, filename: str) -> str:
 
     doc = Document(template_path)
 
-    # 构建替换字典
+    # 构建替换字典（完整版：55+ 个占位符）
     replacements = {
-        # PropertyInput 字段
+        # === PropertyInput 基础字段 ===
         "{{address}}": p.address,
+        "{{city}}": p.city,
+        "{{district}}": p.district,
         "{{building_area}}": _format_r2(p.building_area),
+        "{{structure}}": p.structure,
+        "{{lifespan}}": str(p.lifespan),
+        "{{build_year}}": str(p.build_year),
+        "{{land_expire_date}}": _format_date(p.land_expire_date),
+        "{{valuation_date}}": _format_date(p.valuation_date),
+
+        # === PropertyInput 产权和用途 ===
+        "{{owner_type}}": p.owner_type,
+        "{{usage}}": p.usage,
+        "{{location}}": p.location,
+
+        # === PropertyInput 租金相关 ===
         "{{monthly_rent_per_sqm}}": _format_r2(p.monthly_rent_per_sqm),
         "{{vacancy_rate_pct}}": _format_pct(p.vacancy_rate),
         "{{deposit_rate_pct}}": _format_pct(p.deposit_rate),
         "{{deposit_months}}": str(p.deposit_months),
         "{{effective_lease_rate_pct}}": _format_pct(p.effective_lease_rate),
+
+        # === PropertyInput 重置成本和成新率 ===
         "{{replacement_cost}}": _format_r2(p.replacement_cost),
         "{{renewal_rate_pct}}": _format_pct(p.renewal_rate),
-        "{{structure}}": p.structure,
-        "{{lifespan}}": str(p.lifespan),
-        "{{land_expire_date}}": _format_date(p.land_expire_date),
-        "{{valuation_date}}": _format_date(p.valuation_date),
 
-        # CalcResult 字段
+        # === PropertyInput 费率 ===
+        "{{management_fee_rate_pct}}": _format_pct(p.management_fee_rate) if p.management_fee_rate else "1%",
+        "{{maintenance_fee_rate_pct}}": _format_pct(p.maintenance_fee_rate) if p.maintenance_fee_rate else "1%",
+        "{{insurance_fee_rate_pct}}": _format_pct(p.insurance_fee_rate) if p.insurance_fee_rate else "0.1%",
+        "{{management_fee_rate_range}}": "1%—2%",  # 静态说明文字
+        "{{maintenance_fee_rate_range}}": "1%-1.5%",  # 静态说明文字
+
+        # === PropertyInput 报酬率分项 ===
+        "{{risk_free_rate_pct}}": _format_pct(p.risk_free_rate),
+        "{{investment_risk_pct}}": _format_pct(p.investment_risk),
+        "{{management_burden_pct}}": _format_pct(p.management_burden),
+        "{{liquidity_discount_pct}}": _format_pct(p.liquidity_discount),
+        "{{investment_preference_pct}}": _format_pct(p.investment_preference),
+
+        # === PropertyInput 租金趋势 ===
+        "{{stable_years}}": str(p.stable_years),
+        "{{growth_rate_pct}}": _format_pct(p.growth_rate),
+
+        # === PropertyInput 税率 ===
+        "{{tax_rate_pct}}": _format_pct(p.tax_rate),
+        "{{property_tax_rate_pct}}": "4%" if (p.owner_type == "个人" and "住宅" in p.usage) else "12%",
+        "{{vat_附加_rate_pct}}": "5.333%",  # 增值税及附加（简化，实际应根据纳税人类型计算）
+
+        # === CalcResult 字段 ===
+        "{{land_remaining}}": _format_r2(r.land_remaining),
+        "{{building_remaining}}": str(r.building_remaining),
+        "{{income_period}}": _format_r2(r.income_period),
+        "{{rentable_area}}": _format_r2(r.rentable_area),
         "{{annual_rent_per_sqm}}": _format_r2(r.annual_rent_per_sqm),
         "{{deposit_interest_per_sqm}}": _format_r2(r.deposit_interest_per_sqm),
         "{{gross_income_per_sqm}}": _format_r2(r.gross_income_per_sqm),
@@ -90,15 +129,11 @@ def generate_docx_report(p: PropertyInput, r: CalcResult, filename: str) -> str:
         "{{v2_per_sqm}}": str(int(r.v2_per_sqm)),
         "{{v3_per_sqm}}": _format_r2(r.v3_per_sqm),
         "{{unit_price}}": str(r.unit_price),
-        "{{income_period}}": _format_r2(r.income_period),
-        "{{land_remaining}}": _format_r2(r.land_remaining),
-        "{{building_remaining}}": str(r.building_remaining),
+        "{{total_price}}": f"{r.total_price:,.0f}",
 
-        # 动态内容
+        # === 动态内容 ===
         "{{comparable_rents_text}}": _build_comparable_rents_text(p.comparable_rents),
-        "{{stable_years}}": str(p.stable_years),
         "{{growth_years}}": _format_r2(r.income_period - p.stable_years),
-        "{{growth_rate_pct}}": _format_pct(p.growth_rate),
     }
 
     # 遍历所有段落，替换占位符
@@ -128,7 +163,19 @@ def generate_docx_report(p: PropertyInput, r: CalcResult, filename: str) -> str:
     # 保存
     os.makedirs(REPORT_OUTPUT_DIR, exist_ok=True)
     path = os.path.join(REPORT_OUTPUT_DIR, filename)
-    doc.save(path)
+
+    # 如果文件被锁定，尝试生成新文件名
+    try:
+        doc.save(path)
+    except PermissionError:
+        # 添加时间戳避免冲突
+        from datetime import datetime
+        timestamp = datetime.now().strftime("%H%M%S")
+        base, ext = os.path.splitext(filename)
+        new_filename = f"{base}_{timestamp}{ext}"
+        path = os.path.join(REPORT_OUTPUT_DIR, new_filename)
+        doc.save(path)
+        print(f"\n⚠ 原文件被占用，已生成新文件")
 
     print(f"\n✓ Word 报告已生成: {path}")
     print(f"  段落替换次数: {replaced_para_count}")

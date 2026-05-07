@@ -51,6 +51,8 @@ def _detect_city(address, city=""):
 
 def _get_city_tier(city_name: str) -> str:
     """获取城市等级，未找到则返回'三线及以下'。"""
+    if not city_name:
+        return "三线及以下"
     name = city_name.replace("市", "")
     return CITY_TIER.get(name, "三线及以下")
 
@@ -390,6 +392,8 @@ def _call_fxt_api(address):
 
 
 def _fxt_price_to_rent(unit_price, city, usage):
+    if not city:
+        return None
     city_name = city.replace("市", "")
     tier = CITY_TIER.get(city_name, "三线及以下")
     ratios = RENT_TO_PRICE_RATIO.get(tier, RENT_TO_PRICE_RATIO.get("三线及以下", {}))

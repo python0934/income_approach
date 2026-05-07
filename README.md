@@ -8,13 +8,13 @@
 - **三源租金估算**：网站爬取（贝壳/链家/Bing）+ 房信通 API（售价×租售比）+ AI 联网查询（通义千问），三源取均值并自动剔除异常值
 - **智能参数采集**：AI 联网查询 + 用户确认模式，支持市场租金、空置率、重置价格等参数自动获取
 - **两阶段 DCF 计算**：前 N 年等额年金 + 后段等比递增 + 建筑物残值折现
-- **税率自动计算**：依据财税[2016]43号等法规，按产权性质、用途、区位计算综合税率
+- **税率自动计算**：依据财税[2016]43号等法规，按产权性质、用途、区位计算综合税率；个人出租住宅适用4%优惠税率，其他情况（含个人出租非住宅）适用12%标准税率
 - **参数透明化**：关键参数强制用户输入（报酬率分项、租金趋势、有效出租率），使用默认值时自动记录警告
 - **配置化管理**：费率模板、税率、城市分级、租售比等参数外部化至 YAML/JSON 配置文件
 - **参数校验**：内置验证器，对重置价格范围、租金偏差、成新率一致性等进行自动校验
 - **结果校验**：用估价单价×租售比反推隐含租金，与输入租金对比，判断结果是否偏离市场；Y-g 敏感度分析，提示参数微小变化对结果的影响
 - **参考参数组合**：按城市等级×物业用途提供历史典型参数组合（报酬率分项、租金趋势、空置率等），辅助用户决策
-- **规范格式报告**：基于模板生成含税率表、累加法说明、公式推导、参数说明的完整 Word 估价报告
+- **规范格式报告**：基于模板生成含税率表、累加法说明、公式推导、参数说明的完整 Word 估价报告（55+个占位符动态替换）
 
 ## 项目结构
 
@@ -41,13 +41,17 @@
 ├── test_case.py         # 计算逻辑数值验证（15个测试用例）
 ├── test_full.py         # 端到端集成测试（含 Word 报告生成）
 ├── test_docx_report.py  # Word 报告生成测试（24字段验证）
+├── test_docx_report_v2.py   # Word 报告生成测试 v2（完整占位符验证）
 ├── test_ocr_shenzhen.py # OCR识别测试（深圳房产证）
 ├── test_report_shenzhen.py  # 完整报告生成测试（深圳商业物业）
+├── test_rate_conversion.py  # 报酬率转换逻辑测试
 ├── scripts/
-│   └── create_placeholder_template.py  # 占位符模板生成脚本（一次性）
+│   ├── create_placeholder_template.py     # 占位符模板生成脚本 v1
+│   └── create_placeholder_template_v2.py  # 占位符模板生成脚本 v2（跨run替换，修正成新率）
 ├── template/            # Word 模板目录
-│   ├── 黄石西塞山区3套商铺.docx  # 原始模板
-│   └── 估价测算_占位符模板.docx  # 占位符模板（自动生成）
+│   ├── 黄石西塞山区3套商铺.docx          # 原始模板
+│   ├── 黄石西塞山区3套商铺_修正成新率.docx  # 修正成新率后的模板（70%）
+│   └── 估价测算_占位符模板_v2_fixed.docx  # 占位符模板（v2，当前使用）
 └── output/              # 报告输出目录（可通过环境变量覆盖）
 ```
 
@@ -88,8 +92,8 @@ INCOME_REPORT_DIR=/path/to/output
 # 完整端到端测试（含 Word 报告生成）
 PYTHONUTF8=1 python test_full.py
 
-# Word 报告生成测试（24字段验证）
-PYTHONUTF8=1 python test_docx_report.py
+# Word 报告生成测试 v2（完整占位符验证）
+PYTHONUTF8=1 python test_docx_report_v2.py
 
 # 仅验证计算逻辑（15个测试用例）
 PYTHONUTF8=1 python test_case.py
@@ -99,6 +103,9 @@ PYTHONUTF8=1 python test_ocr_shenzhen.py
 
 # 完整报告生成测试（深圳商业物业，使用一线城市参考参数）
 PYTHONUTF8=1 python test_report_shenzhen.py
+
+# 报酬率转换逻辑测试
+PYTHONUTF8=1 python test_rate_conversion.py
 
 # 主流程（交互式，需提供房产证图片路径）
 PYTHONUTF8=1 python main.py
@@ -358,7 +365,7 @@ Y = 无风险报酬率 + 投资风险 + 管理负担 + 缺乏流动性 - 投资�
 收益法测算_{地址}_{日期}.docx
 ```
 
-报告基于 `template/估价测算_占位符模板.docx` 生成，包含：
+报告基于 `template/估价测算_占位符模板_v2_fixed.docx` 生成，包含：
 1. 收益期估计
 2. 年净收益预测（含租金、运营费用明细）
 3. 报酬率确定（累加法分项表）
@@ -370,4 +377,5 @@ Y = 无风险报酬率 + 投资风险 + 管理负担 + 缺乏流动性 - 投资�
 - 只修改第28-34页（七、估价测算过程）
 - 保留模板其他部分（封面、目录、其他章节）不变
 - 所有数据字段严格匹配 PropertyInput 和 CalcResult
-- 首次使用前需运行：`PYTHONUTF8=1 python scripts/create_placeholder_template.py`
+- 支持跨 run 文本替换（解决 Word 将文本拆分为多个 run 的问题）
+- 首次使用前需运行：`PYTHONUTF8=1 python scripts/create_placeholder_template_v2.py`
