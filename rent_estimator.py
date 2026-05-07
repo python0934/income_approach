@@ -16,6 +16,7 @@ from config import (
     FXT_API_URL, FXT_HEADERS, FXT_PARAMS,
     RENT_TO_PRICE_RATIO, CITY_TIER,
 )
+from data_validator import validate_rent, validate_cross_source
 
 # 各城市等级×用途的典型租金范围（元/㎡/月），用于约束AI查询
 _RENT_RANGE_BY_TIER = {
@@ -444,6 +445,13 @@ def estimate_rent(address, usage, area, city=""):
             if r1_comparables:
                 r1_rent = round(statistics.median([c["rent"] for c in r1_comparables]), 1)
 
+    # Round 1 数据验证
+    if r1_rent:
+        valid, msg = validate_rent(r1_rent, city_name or city, usage)
+        if not valid:
+            print(f"  ⚠️ Round 1 数据异常: {msg}")
+            r1_rent = None
+
     print(f"  Round 1 结果: 建议租金={r1_rent}, 案例数={len(r1_comparables)}")
 
     # === Round 2: 片区市场均价 ===
@@ -454,10 +462,12 @@ def estimate_rent(address, usage, area, city=""):
             district = m.group(1)
     r2_data = _ai_round2_market_avg(city_name or city, district or "全市", usage, area)
     r2_rent = r2_data.get("avg")
-    # Round 2 范围校验
-    if r2_rent and r2_rent > range_upper * 2.0:
-        print(f"  ⚠️ Round 2 均价{r2_rent}超出{tier}城市合理范围上限{range_upper}×2，标记为不可靠")
-        r2_rent = None
+    # Round 2 数据验证
+    if r2_rent:
+        valid, msg = validate_rent(r2_rent, city_name or city, usage)
+        if not valid:
+            print(f"  ⚠️ Round 2 数据异常: {msg}")
+            r2_rent = None
     print(f"  Round 2 结果: 均价={r2_rent}, 范围={r2_data.get('low')}-{r2_data.get('high')}")
 
     # === FXT 参考（不参与主计算，仅异常检测） ===
@@ -474,6 +484,15 @@ def estimate_rent(address, usage, area, city=""):
         fxt_rent = _fxt_price_to_rent(fxt_data["unit_price"], city_name or city or "三线", usage)
     else:
         print("  房信通: 无数据")
+
+    # === 跨数据源一致性验证 ===
+    cross_check = validate_cross_source({
+        "Round1": r1_rent,
+        "Round2": r2_rent,
+        "FXT": fxt_rent
+    })
+    if not cross_check["valid"]:
+        print(f"  ⚠️ {cross_check['warning']}")
 
     # === 聚合逻辑 ===
     monthly_rent = None

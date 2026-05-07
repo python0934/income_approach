@@ -3,6 +3,7 @@ import json
 import requests
 from config import DASHSCOPE_API_KEY, DASHSCOPE_BASE_URL, DASHSCOPE_TEXT_MODEL
 from params import record_fallback, get_discount_rate_reference
+from data_validator import validate_replacement_cost
 
 
 def _qwen_query(prompt: str) -> str:
@@ -306,6 +307,18 @@ def get_replacement_cost(city: str, structure: str) -> float:
     # === 两轮查询 ===
     r1 = _query_replacement_r1(city, structure, tier, cost_range)
     r2 = _query_replacement_r2(city, structure, tier, cost_range)
+
+    # === 数据验证 ===
+    if r1:
+        valid, msg = validate_replacement_cost(r1, structure)
+        if not valid:
+            print(f"  ⚠️ R1数据异常: {msg}")
+            r1 = None
+    if r2:
+        valid, msg = validate_replacement_cost(r2, structure)
+        if not valid:
+            print(f"  ⚠️ R2数据异常: {msg}")
+            r2 = None
 
     # === 聚合逻辑 ===
     if r1 and r2:
