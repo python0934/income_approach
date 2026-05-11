@@ -128,7 +128,7 @@ def process_one(image_paths: list[str], idx: int) -> None:
     # 1. OCR（多张图片合并）
     print("\n正在识别房产证图片...")
     info = extract_from_images(image_paths)
-    info = fill_required_fields(info)
+    info = fill_required_fields(info, skip_confirmations=True)
 
     # 2. 区位分析（百度地图）
     print("\n正在获取区位信息...")
@@ -154,8 +154,8 @@ def process_one(image_paths: list[str], idx: int) -> None:
 
     # 4. 联网查询
     deposit_rate = get_deposit_rate()
-    monthly_rent, comparables = get_market_rent(info["address"], info["usage"], float(info["building_area"]), info.get("city", ""))
-    replacement_cost = get_replacement_cost(info["city"], structure)
+    monthly_rent, comparables = get_market_rent(info.get("address", ""), info.get("usage", ""), float(info.get("building_area", 0)), info.get("city") or "")
+    replacement_cost = get_replacement_cost(info.get("city") or "", structure)
 
     # 5. 自动推断参数
     info = infer_auto_params(info)
@@ -191,12 +191,19 @@ def process_one(image_paths: list[str], idx: int) -> None:
         print(f"  [自动修正] growth_rate({info['growth_rate']}) >= Y({Y_computed:.4f})，已调整为 {adjusted}")
         info["growth_rate"] = adjusted
 
-    land_expire = datetime.strptime(info["land_expire_date"], "%Y-%m-%d").date()
+    land_expire_str = info.get("land_expire_date")
+    if not land_expire_str:
+        while True:
+            land_expire_str = input("  土地使用权终止日期（YYYY-MM-DD，必填）：").strip()
+            if land_expire_str:
+                info["land_expire_date"] = land_expire_str
+                break
+    land_expire = datetime.strptime(str(land_expire_str), "%Y-%m-%d").date()
     p = PropertyInput(
-        building_area=float(info["building_area"]),
+        building_area=float(info.get("building_area") or 0),
         structure=structure,
         land_expire_date=land_expire,
-        build_year=int(info["build_year"]),
+        build_year=int(info.get("build_year") or 0),
         usage=info["usage"],
         owner_type=info["owner_type"],
         address=info["address"],

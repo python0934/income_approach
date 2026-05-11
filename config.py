@@ -23,7 +23,7 @@ BAIDU_MAP_SCALE = 2
 REPORT_OUTPUT_DIR = os.environ.get("INCOME_REPORT_DIR", os.path.join(os.path.dirname(__file__), "output"))
 
 # Word 报告模板路径
-REPORT_TEMPLATE_DOCX = os.path.join(os.path.dirname(__file__), "template", "黄石西塞山区3套商铺.docx")
+REPORT_TEMPLATE_DOCX = os.path.join(os.path.dirname(__file__), "template", "估价测算_占位符模板_v2_fixed.docx")
 
 # 建筑结构耐用年限（依据《房地产估价规范》）
 STRUCTURE_LIFESPAN = {

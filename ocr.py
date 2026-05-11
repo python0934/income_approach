@@ -225,11 +225,18 @@ def _normalize_usage(raw: str) -> str:
     return s
 
 
-def fill_required_fields(info: dict) -> dict:
-    """关键字段需用户确认，必填字段缺失时询问。"""
+def fill_required_fields(info: dict, skip_confirmations: bool = False) -> dict:
+    """关键字段需用户确认，必填字段缺失时必须输入。
+
+    Args:
+        info: OCR 识别结果
+        skip_confirmations: True 时已识别值直接使用，缺失值仍需手动输入
+    """
     for key, label in CONFIRM_FIELDS.items():
         current = info.get(key)
         if current and str(current) != "None":
+            if skip_confirmations:
+                continue  # 直接使用 OCR 值
             val = input(f"  {label} [OCR识别: {current}]（回车确认，或输入正确值）：").strip()
             if val:
                 info[key] = val
@@ -240,7 +247,7 @@ def fill_required_fields(info: dict) -> dict:
                     info[key] = val
                     break
 
-    # 规范化结构和用途
+    # 规范化结构和用途（无论是否跳过确认都执行）
     if info.get("structure"):
         info["structure"] = _normalize_structure(info["structure"])
     if info.get("usage"):
@@ -255,12 +262,14 @@ def fill_required_fields(info: dict) -> dict:
             continue
         current = info.get(key)
         if current and str(current) != "None":
+            if skip_confirmations:
+                continue  # 直接使用 OCR 值
             val = input(f"  {label} [OCR识别: {current}]（回车确认，或输入正确值）：").strip()
             if val:
                 info[key] = val
         else:
             while True:
-                val = input(f"  {label}（必填）：").strip()
+                val = input(f"  {label}（未识别到，请输入）：").strip()
                 if val:
                     info[key] = val
                     break

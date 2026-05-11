@@ -4,6 +4,9 @@ from docx import Document
 from calculator import PropertyInput, CalcResult
 from config import REPORT_TEMPLATE_DOCX, REPORT_OUTPUT_DIR
 import os
+import re
+
+WML_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 
 
 def _format_pct(v: float) -> str:
@@ -33,6 +36,90 @@ def _build_comparable_rents_text(comparables: list) -> str:
     return "".join(parts)
 
 
+def _trim_to_income_section(doc):
+    """删除收益法测算过程章节以外的所有内容，保留章节背景图。"""
+    from lxml import etree
+
+    body = doc.element.body
+
+    # 1. 查找章节边界（跳过目录区，从正文区查找）
+    start_idx = None
+    end_idx = None
+
+    for i, para in enumerate(doc.paragraphs):
+        text = para.text.strip()
+        is_toc_entry = bool(re.search(r'\t\d+$', text))
+
+        if start_idx is None and ('估价测算过程' in text or '收益法测算' in text) and not is_toc_entry:
+            start_idx = i
+        elif start_idx is not None:
+            if not is_toc_entry and (re.match(r'^[八八九][、.．)\s]', text) or text.startswith('第八')):
+                end_idx = i
+                break
+
+    if start_idx is None:
+        print("  ⚠ 未找到估价测算过程章节，保留全部内容")
+        return
+
+    if end_idx is None:
+        end_idx = len(doc.paragraphs)
+
+    print(f"  截取章节范围: 段落{start_idx}-{end_idx-1}")
+
+    # 2. 找到定义章节所在 Section 的 sectPr。
+    #    Word 中每个 section 的属性存储在最后一个段落的 w:pPr/w:sectPr 中，
+    #    或（最后一个 section）存储在 body 末尾的 w:sectPr 中。
+    #    我们需要找到 end_idx 之后（或 body 末尾）最近的一个 sectPr。
+    target_sectpr = None
+    para_idx = 0
+    # 先尝试：找 end_idx 之后第一个内含 sectPr 的段落
+    for child in body:
+        if child.tag == f'{{{WML_NS}}}p':
+            if para_idx >= end_idx:
+                pPr = child.find(f'{{{WML_NS}}}pPr')
+                if pPr is not None:
+                    sp = pPr.find(f'{{{WML_NS}}}sectPr')
+                    if sp is not None:
+                        target_sectpr = sp
+                        break
+            para_idx += 1
+
+    # 如果没找到（即章节在最后一个 section），用 body 末尾的 sectPr
+    if target_sectpr is None:
+        target_sectpr = body.find(f'{{{WML_NS}}}sectPr')
+
+    # 3. 遍历 body 子元素，删除范围外的元素
+    para_idx = 0
+    in_section = False
+    to_remove = []
+
+    for child in list(body):
+        tag = child.tag
+        if tag == f'{{{WML_NS}}}p':
+            if para_idx == start_idx:
+                in_section = True
+            elif para_idx == end_idx:
+                in_section = False
+            para_idx += 1
+
+        if not in_section:
+            to_remove.append(child)
+
+    for elem in to_remove:
+        body.remove(elem)
+
+    # 4. 替换最终的 sectPr，使用章节所在 Section 的页面属性
+    final_sectpr = body.find(f'{{{WML_NS}}}sectPr')
+    if final_sectpr is not None:
+        body.remove(final_sectpr)
+
+    if target_sectpr is not None:
+        body.append(etree.fromstring(etree.tostring(target_sectpr)))
+    else:
+        # fallback：创建一个基本的 sectPr
+        body.append(etree.fromstring(f'<w:sectPr xmlns:w="{WML_NS}"/>'))
+
+
 def generate_docx_report(p: PropertyInput, r: CalcResult, filename: str) -> str:
     """基于占位符模板生成 Word 报告。
 
@@ -44,11 +131,8 @@ def generate_docx_report(p: PropertyInput, r: CalcResult, filename: str) -> str:
     Returns:
         生成的文件路径
     """
-    # 读取占位符模板（使用v2_fixed版本）
-    template_path = os.path.join(
-        os.path.dirname(REPORT_TEMPLATE_DOCX),
-        "估价测算_占位符模板_v2_fixed.docx"
-    )
+    # 读取占位符模板
+    template_path = REPORT_TEMPLATE_DOCX
 
     if not os.path.exists(template_path):
         raise FileNotFoundError(
@@ -57,6 +141,9 @@ def generate_docx_report(p: PropertyInput, r: CalcResult, filename: str) -> str:
         )
 
     doc = Document(template_path)
+
+    # 只保留收益法测算过程章节
+    _trim_to_income_section(doc)
 
     # 构建替换字典（完整版：55+ 个占位符）
     replacements = {

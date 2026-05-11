@@ -6,8 +6,9 @@
 from docx import Document
 import os
 
-# 读取原始模板（使用修正成新率版本）
-template_path = "E:/skill_projects/income_approach/template/黄石西塞山区3套商铺_修正成新率.docx"
+# 注意：此脚本为一次性生成脚本，输入模板已归档删除
+# 当前使用的占位符模板见 template/估价测算_占位符模板_v2_fixed.docx
+template_path = "E:/skill_projects/income_approach/template/黄石西塞山区3套商铺_修正成新率.docx"  # 原始输入（已删除）
 doc = Document(template_path)
 
 # 定义完整的替换规则（原始值 → 占位符）

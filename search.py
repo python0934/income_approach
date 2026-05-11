@@ -285,11 +285,12 @@ def get_replacement_cost(city: str, structure: str) -> float:
     from validator import REPLACEMENT_COST_RANGE, REPLACEMENT_COST_BY_TIER
     from config import CITY_TIER
 
-    print(f"\n【重置价格】{city} {structure}建筑（多轮交叉验证）")
+    city = city or ""
+    print(f"\n【重置价格】{city or '未知城市'} {structure}建筑（多轮交叉验证）")
 
     # 获取城市等级
-    city_name = city.replace("市", "")
-    tier = CITY_TIER.get(city_name, "三线及以下")
+    city_name = city.replace("市", "") if city else ""
+    tier = CITY_TIER.get(city_name, "三线及以下") if city_name else "三线及以下"
 
     # 优先使用城市等级范围，fallback到通用范围
     cost_range = None
